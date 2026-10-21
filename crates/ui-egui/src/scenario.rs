@@ -511,6 +511,12 @@ impl Harness {
             Outcome::Done(v) => v,
             Outcome::Screenshot { .. } => json!({"ok": true, "result": null}),
             Outcome::Deferred => json!({"ok": false, "error": "deferred request requires call_queued"}),
+            Outcome::ExportSvg { path } => {
+                // Written at the end of the next frame, like the app does it.
+                self.app.pending_svg = Some((path, None));
+                self.frame();
+                self.app.svg_reply.take().unwrap_or_else(|| json!({"ok": false, "error": "no frame exported the SVG"}))
+            }
         };
         self.settle();
         out

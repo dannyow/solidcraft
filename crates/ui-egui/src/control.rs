@@ -178,6 +178,10 @@ pub enum Outcome {
     },
     /// Reply will be sent on a later frame (`assistant.wait`), without blocking the UI thread.
     Deferred,
+    /// `ui.export_svg`: written at the end of the frame, when its shapes are complete.
+    ExportSvg {
+        path: Option<String>,
+    },
 }
 
 fn ok(v: Value) -> Outcome {
@@ -1394,6 +1398,10 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, in
         "ui.screenshot" => with(p, |q: params::Screenshot| match q.path.as_deref().map(vfs::check) {
             Some(Err(e)) => err(e),
             _ => Outcome::Screenshot { path: q.path },
+        }),
+        "ui.export_svg" => with(p, |q: params::Screenshot| match q.path.as_deref().map(vfs::check) {
+            Some(Err(e)) => err(e),
+            _ => Outcome::ExportSvg { path: q.path },
         }),
         "ui.render" => with(p, |q| ui_render(app, q)),
         "app.quit" => with(p, |q| app_quit(app, ctx, q)),
@@ -5167,7 +5175,7 @@ pub(crate) mod tests {
         let (req, _rx) = ControlRequest::new("ui.render", json!({"path": path.to_string_lossy(), "width": 200, "height": 140}));
         match handle(app, &crate::fonts::test_context(), &req) {
             Outcome::Done(v) => assert_eq!(v["ok"], true, "{v}"),
-            Outcome::Screenshot { .. } | Outcome::Deferred => panic!("ui.render took a screenshot"),
+            Outcome::Screenshot { .. } | Outcome::Deferred | Outcome::ExportSvg { .. } => panic!("ui.render took a screenshot"),
         }
         std::fs::read(path).unwrap()
     }
@@ -5271,7 +5279,7 @@ pub(crate) mod tests {
                 assert_eq!(v["ok"], true, "{v}");
                 v["result"]["renderer"].as_str().or(v["renderer"].as_str()).unwrap_or("unknown").to_string()
             }
-            Outcome::Screenshot { .. } | Outcome::Deferred => panic!("ui.render took a screenshot"),
+            Outcome::Screenshot { .. } | Outcome::Deferred | Outcome::ExportSvg { .. } => panic!("ui.render took a screenshot"),
         };
         (std::fs::read(path).unwrap(), renderer)
     }
@@ -6256,6 +6264,7 @@ pub(crate) mod tests {
                 Outcome::Done(v) => v,
                 Outcome::Screenshot { path } => json!({"ok": true, "screenshot": path}),
                 Outcome::Deferred => Value::Null,
+                Outcome::ExportSvg { path } => json!({"ok": true, "svg": path}),
             }
         };
         let export = |p: String| json!({"command": "file.export", "params": {"path": p}});
@@ -6349,6 +6358,7 @@ pub(crate) mod tests {
                 Outcome::Done(v) => v,
                 Outcome::Screenshot { path } => json!({"ok": true, "screenshot": path}),
                 Outcome::Deferred => Value::Null,
+                Outcome::ExportSvg { path } => json!({"ok": true, "svg": path}),
             }
         };
         let designs = json!([proj.to_string_lossy()]);
@@ -6567,7 +6577,7 @@ pub(crate) mod tests {
             let (req, _rx) = ControlRequest::new(method, params);
             match handle(&mut h.app, &h.ctx, &req) {
                 Outcome::Done(v) => v,
-                Outcome::Screenshot { .. } | Outcome::Deferred => Value::Null,
+                Outcome::Screenshot { .. } | Outcome::Deferred | Outcome::ExportSvg { .. } => Value::Null,
             }
         }
         raw(&mut h, "ui.view", json!({"view": "top", "animate": true}));

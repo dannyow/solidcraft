@@ -563,6 +563,7 @@ use solidcraft_ui_intent as ui_intent;
 pub use solidcraft_ui_kit as ui_kit;
 #[cfg(test)]
 mod ui_kit_guard_tests;
+pub mod ui_svg;
 pub(crate) mod undo_merge;
 pub mod update;
 #[cfg(feature = "usage-stats")]
@@ -1562,6 +1563,10 @@ pub struct SolveApp {
     /// switching tabs or saving the active design outside the caller's folders before capture or
     /// collection refuses the screenshot rather than capturing another design (#26031).
     shot_guards: std::collections::HashMap<u64, (String, solidcraft_engine::io::vfs::PathScope)>,
+    /// A `ui.export_svg` waiting for the end of this frame: its path and who asked.
+    pending_svg: Option<(Option<String>, Option<std::sync::mpsc::Sender<Value>>)>,
+    /// The last export's answer when nobody waited on a channel (the headless harness).
+    pub(crate) svg_reply: Option<Value>,
     styled: bool,
     fitted: bool,
     /// A framing to settle once the viewport's layout is known: the camera to frame from, the
@@ -1970,6 +1975,8 @@ impl SolveApp {
             agent: Default::default(),
             shots: solidcraft_control_egui::screenshot::Shots::new("no frame was presented (window hidden?); use ui.render"),
             shot_guards: std::collections::HashMap::new(),
+            pending_svg: None,
+            svg_reply: None,
             styled: false,
             fitted: false,
             pending_fit: None,
@@ -7281,6 +7288,16 @@ impl SolveApp {
         plugin_events::tick(self, ui.ctx());
         touch_keyboard::hold(self, ui.ctx());
         self.view_windows.opening_host(opening_host);
+        // The frame's shapes are complete, and egui drains them when the pass ends.
+        if let Some((path, reply)) = self.pending_svg.take() {
+            let answer = ui_svg::export_live(self, ui.ctx(), path.as_deref());
+            match reply {
+                Some(reply) => {
+                    let _ = reply.send(answer);
+                }
+                None => self.svg_reply = Some(answer),
+            }
+        }
         // The frame ends last: a frame stuck after its panels is written down too (#32464).
         frame_watch::end(self);
     }
@@ -8023,6 +8040,9 @@ impl SolveApp {
                 }
             }
             control::Outcome::Deferred => {}
+            control::Outcome::ExportSvg { path } => {
+                self.pending_svg = Some((path, Some(reply)));
+            }
         }
         ctx.request_repaint();
     }

@@ -620,7 +620,7 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
     // and the readings a batch starts with take the answers computed there.
     let run = |app: &mut SolveApp| match crate::control::handle(app, ctx, &req) {
         crate::control::Outcome::Done(v) => v,
-        crate::control::Outcome::Screenshot { .. } | crate::control::Outcome::Deferred => json!({"ok": false, "error": "not a command"}),
+        crate::control::Outcome::Screenshot { .. } | crate::control::Outcome::Deferred | crate::control::Outcome::ExportSvg { .. } => json!({"ok": false, "error": "not a command"}),
     };
     let out = match job.ahead {
         Some(ahead) => app.run_with_ahead(ahead.kept, ahead.answers, run),

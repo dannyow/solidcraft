@@ -225,6 +225,8 @@ mod pattern_arrow_tests;
 mod perf_big_tests;
 #[cfg(test)]
 mod prompt_cards_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod recorder;
 #[cfg(test)]
 mod scale_tests;
 #[cfg(test)]

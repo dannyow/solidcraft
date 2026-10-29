@@ -302,6 +302,11 @@ impl Harness {
         if let Some(ppp) = self.ppp {
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
         }
+        // Recording: the wall clock follows the frame clock (from a fixed instant).
+        #[cfg(test)]
+        if self.on_frame.is_some() {
+            crate::VIRTUAL_MS.set(Some(1.8e12 + self.time * 1000.0));
+        }
         self.app.raw_input_hook_with_taps(&self.ctx, &mut raw, taps);
         self.run_raw(raw);
     }

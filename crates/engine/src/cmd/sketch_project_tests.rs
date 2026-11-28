@@ -197,8 +197,8 @@ fn a_copied_part_reading_a_copied_body_drops_the_originals_frames_and_takes_its_
     let copied =
         s.doc.features.iter().filter(|f| matches!(&f.kind, solidcraft_doc::FeatureKind::Sketch { sketch, .. } if !sketch.links.is_empty())).count();
     assert_eq!(copied, 2);
-    assert_eq!(pins(&s), 1, "the copy's link reads the copied body, which the original's frame says nothing of");
-    // Its first move takes the copy's own frame (its copied Base, as placed now), not the original's.
+    assert_eq!(pins(&s), 2, "the copy's link keeps the original's frame, for its own copy of Base");
+    // A move of the copy keeps both: each link names its own Base.
     let copy = s
         .doc
         .occurrences
@@ -243,6 +243,10 @@ fn a_copied_link_reading_a_copied_body_and_an_outside_one_keeps_the_outside_fram
         c
     };
     assert_eq!(components(&s, original), vec![0, base]);
+    // Base moved inside Asm since: the original reads it framed, and so must the copy (a copy that
+    // read it live would differ from the original, and Paste New refuses that).
+    let base_occurrence = s.doc.occurrences.iter().find(|o| o.component == base).unwrap().id;
+    run(&mut s, "occurrence.move", json!({"occurrence":base_occurrence, "translate":[0,0,3]}));
     run(&mut s, "component.paste_new", json!({"component":asm, "translate":[0,-60,0]}));
     let copy = s
         .doc
@@ -252,8 +256,9 @@ fn a_copied_link_reading_a_copied_body_and_an_outside_one_keeps_the_outside_fram
         .unwrap()
         .id;
     assert_eq!(components(&s, original), vec![0, base], "the original keeps its frames");
-    // Its own Base is a copy the original's frame says nothing of; the root's Upright is the same body.
-    assert_eq!(components(&s, copy), vec![0], "the copy drops only the copied part's frame");
+    let copied_base = s.doc.components.iter().find(|c| c.name.starts_with("Base") && c.id != base).map(|c| c.id);
+    // Its own Base takes the original's frame; the root's Upright is the same body, framed as before.
+    assert_eq!(components(&s, copy), vec![0, copied_base.unwrap()], "the copy's frames name its own parts");
 }
 
 #[test]
@@ -266,13 +271,20 @@ fn a_curve_laid_on_another_parts_face_keeps_no_frame_and_follows_the_face() {
     let source = run(&mut s, "sketch.create", json!({"plane":"XY", "offset":50}))["sketch"].as_u64().unwrap();
     run(&mut s, "sketch.line", json!({"points":[[-10,0],[10,0]], "ids":["source"]}));
     run(&mut s, "sketch.finish", json!({}));
-    run(&mut s, "sketch.create", json!({"plane":"XY"}));
+    let on_face = run(&mut s, "sketch.create", json!({"plane":"XY"}))["sketch"].as_u64().unwrap();
     run(&mut s, "sketch.project_to_surface", json!({"face":[0,0,20], "body":"Ball", "curves":[{"sketch":source, "curve":"source"}]}));
     run(&mut s, "sketch.finish", json!({}));
     assert_eq!(pins(&s), 0, "a curve on a face follows the face: nothing is captured when it is made");
+    let top = |s: &Session| {
+        let state = s.model.state();
+        let sk = &state.sketch(on_face).unwrap().sketch;
+        sk.wires.iter().flat_map(|w| w.pts.iter().map(|p| p.z)).fold(f64::MIN, f64::max)
+    };
+    let drawn = top(&s);
     run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
     run(&mut s, "occurrence.move", json!({"occurrence":"Base", "translate":[0,0,5]}));
     assert_eq!(pins(&s), 0, "nor when a part moves");
+    assert!((top(&s) - drawn - 5.0).abs() < 1e-6, "the curve rises with the face: {drawn} then {}", top(&s));
     assert!(s.doc.features.iter().all(|f| s.model.result(f.id).is_some_and(|r| r.error.is_none())), "a feature failed");
 }
 
@@ -294,6 +306,78 @@ fn a_part_whose_second_placement_is_a_suppressed_patterns_counts_as_placed_once(
     run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
     assert_eq!(pins(&s), 1, "the suppressed pattern's copy is no placement: Base is placed once");
     assert_plate(&mut s, 10.0, "moved");
+}
+
+#[test]
+fn a_part_moved_by_a_parameter_in_an_older_design_keeps_its_projected_corner() {
+    let mut s = plate_on_projected_corner(false);
+    run(&mut s, "parameters.add", json!({"name":"dx", "expression":"0 mm"}));
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":["dx", 0, 0]}));
+    let mut s = saved_before_capture(&s);
+    assert_plate(&mut s, 0.0, "older design as saved");
+    // The refresh moves the part, after the command: the capture still takes the placements from before it.
+    run(&mut s, "parameters.change", json!({"name":"dx", "expression":"10 mm"}));
+    assert_plate(&mut s, 10.0, "moved by its parameter");
+    assert_eq!(pins(&s), 1);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(pins(&s), 0, "the capture is part of the parameter change's undo step");
+}
+
+#[test]
+fn a_sketch_on_another_parts_face_takes_the_frame_its_attachment_holds() {
+    let mut s = Session::default();
+    run(&mut s, "component.create", json!({"name":"Base", "grounded":false}));
+    run(&mut s, "solid.box", json!({"corner":[0,0,0], "length":20, "width":20, "height":20, "body_name":"Ref"}));
+    run(&mut s, "component.activate", json!({"component":"root"}));
+    run(&mut s, "component.create", json!({"name":"Part", "grounded":false}));
+    let sketch = run(&mut s, "sketch.create", json!({"plane":{"face":[10,10,20]}, "project_edges":false}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.project", json!({"refs":[{"vertex":[20,20,20], "body":"Ref"}]}));
+    run(&mut s, "sketch.finish", json!({}));
+    // The attachment keeps Base where the sketch was made; the link, saved before links kept frames, has none.
+    run(&mut s, "occurrence.move", json!({"occurrence":"Base", "translate":[5,0,0]}));
+    let mut s = saved_before_capture(&s);
+    let point = |s: &Session| {
+        let state = s.model.state();
+        let sk = &state.sketch(sketch).unwrap().sketch;
+        sk.points[sk.link_points(&sk.links[0].id)[0]].pos
+    };
+    let drawn = point(&s);
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[0,7,0]}));
+    assert_eq!(pins(&s), 1);
+    assert!(point(&s).dist(drawn) < 1e-6, "the corner stays on the face as drawn: {drawn:?} then {:?}", point(&s));
+}
+
+#[test]
+fn a_link_made_in_the_exploded_view_keeps_the_designs_frame() {
+    let mut s = Session::default();
+    run(&mut s, "component.create", json!({"name":"Base", "grounded":false}));
+    run(&mut s, "solid.box", json!({"corner":[0,0,0], "length":20, "width":20, "height":20, "body_name":"Ref"}));
+    run(&mut s, "component.activate", json!({"component":"root"}));
+    run(&mut s, "component.create", json!({"name":"Part", "grounded":false}));
+    run(&mut s, "explode.create", json!({"name":"Apart", "moves":[{"occurrence":"Base", "translate":[0,0,30]}]}));
+    run(&mut s, "explode.show", json!({"view":"Apart"}));
+    let sketch = run(&mut s, "sketch.create", json!({"plane":"XY"}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.project", json!({"refs":[{"vertex":[20,20,50], "body":"Ref"}]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let pin = s.doc.sketch(sketch).unwrap().links[0].body_placements.first().map(|p| p.placement);
+    assert_eq!(pin, Some(solidcraft_doc::IDENTITY), "Base and Part both at the origin in the design, not lifted 30 mm");
+}
+
+#[test]
+fn moving_a_projected_bodys_features_to_a_part_keeps_its_frame_and_a_sketch_moved_to_the_root_keeps_none() {
+    let mut s = plate_on_projected_corner(false);
+    let sketch = s.doc.features.iter().find(|f| f.component != 0 && matches!(f.kind, solidcraft_doc::FeatureKind::Sketch { .. })).unwrap().id;
+    let holder = run(&mut s, "component.create", json!({"name":"Holder", "parent":"root", "grounded":false}))["component"].as_u64().unwrap();
+    run(&mut s, "occurrence.move", json!({"occurrence":"Holder", "translate":[7,0,0]}));
+    let ref_box = s.doc.features.iter().find(|f| f.component == 0 && f.body_names.iter().any(|b| b == "Ref")).unwrap().id;
+    run(&mut s, "component.move_features", json!({"features":[ref_box], "component":holder}));
+    let link = s.doc.sketch(sketch).unwrap().links[0].clone();
+    let pin = link.body_placements.iter().find(|p| p.component == holder).map(|p| p.placement[3]);
+    assert_eq!(pin, Some([7.0, 0.0, 0.0, 1.0]), "Holder seen from Part, where Ref now lives: {:?}", link.body_placements);
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
+    assert_plate(&mut s, 10.0, "moved after the move of features");
+    run(&mut s, "component.move_sketches", json!({"sketches":[sketch], "component":"root"}));
+    assert_eq!(pins(&s), 0, "a sketch in the root reads parts where they are now");
 }
 
 #[test]

@@ -643,13 +643,7 @@ pub(crate) fn capture_body_links_after_move(
     before_moves: &std::collections::BTreeMap<u64, solidcraft_doc::Mat>,
 ) {
     // Nothing at all to capture in a design whose part sketches project no body: no other work.
-    let projects_a_body = |doc: &Document| {
-        doc.features.iter().any(|f| {
-            f.component != 0
-                && matches!(&f.kind, FeatureKind::Sketch { sketch, .. } if sketch.links.iter().any(|l| !l.frozen && !l.auto_face && !l.source.bodies().is_empty()))
-        })
-    };
-    if !projects_a_body(before_doc) {
+    if !before_doc.features.iter().any(solidcraft_doc::project::may_keep_body_references) {
         return;
     }
     let placed = |doc: &Document, moves: &std::collections::BTreeMap<u64, solidcraft_doc::Mat>| -> Vec<(u64, solidcraft_doc::Mat)> {
@@ -659,12 +653,13 @@ pub(crate) fn capture_body_links_after_move(
     if placed(before_doc, &before_moves) == placed(&s.doc, &s.uncaptured_moves()) {
         return;
     }
-    // Cheap first: only the part sketches with a link that lacks a frame, before anything is cloned.
+    // Cheap first: only the part sketches with a link that may keep a frame have their model read,
+    // and only those with a link that lacks one go on, before anything is cloned.
     let sketches: Vec<(u64, std::sync::Arc<solidcraft_doc::ModelState>)> = s
         .doc
         .features
         .iter()
-        .filter(|f| f.component != 0 && matches!(f.kind, FeatureKind::Sketch { .. }))
+        .filter(|f| solidcraft_doc::project::may_keep_body_references(f))
         .map(|f| {
             #[cfg(test)]
             capture_scan_count::record();

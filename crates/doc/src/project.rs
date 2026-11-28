@@ -105,7 +105,7 @@ fn link_body_placements(
     placement: Option<&LinkPlacement>,
     placements: &mut PlacementWalk,
 ) -> Result<Vec<solidcraft_sketch::BodyPlacement>> {
-    let bodies = source.bodies();
+    let bodies = source.pinnable_bodies();
     if author == 0 || bodies.is_empty() {
         return Ok(Vec::new());
     }
@@ -164,32 +164,70 @@ pub(crate) fn validate_link_body_placements(link: &Link) -> Result<()> {
 /// all the sketches one command looks at (and whether the walk reached every placement).
 pub type PlacementWalk = Option<(Vec<(u64, Vec<u64>, crate::Mat)>, bool)>;
 
-/// Whether `link` of a sketch in part `author` reads a body of another part it keeps no frame
-/// for: the cheap test before anything is captured. Its own part's bodies are never pinned, and a
-/// face attachment's border follows the attachment (#10332).
-fn link_lacks_frame(doc: &Document, raw: &ModelState, author: u64, link: &Link) -> bool {
-    // A link to one copy of a part placed more than once follows that copy and never keeps a
-    // frame: one that names the copy's path, or one whose part has more than one placement of its
-    // own. (A part placed twice only through its parents is found by the walk instead.)
-    let copy = |component: u64| doc.occurrences.iter().filter(|o| o.component == component).take(2).count() > 1;
+/// Whether `link` may keep a body frame at all, read in the design alone (no model): not frozen,
+/// not a face attachment's border (it follows the attachment, #10332), not naming one copy's
+/// path, and reading a body whose placement can be kept ([`LinkSource::pinnable_bodies`]).
+fn link_may_keep_frames(link: &Link) -> bool {
     !link.frozen
         && !link.auto_face
         && link.placement.as_ref().is_none_or(|placement| placement.source.is_empty())
+        && !link.source.pinnable_bodies().is_empty()
+}
+
+/// Whether `feature` is a part sketch with a link that may keep a body frame
+/// ([`link_may_keep_frames`]): the check before its model is read.
+pub fn may_keep_body_references(feature: &crate::Feature) -> bool {
+    matches!(
+        feature,
+        crate::Feature { component, kind: crate::FeatureKind::Sketch { sketch, .. }, .. }
+            if *component != 0 && sketch.links.iter().any(link_may_keep_frames)
+    )
+}
+
+/// The components with more than one active direct placement, worked out once on first use.
+struct Copies<'a> {
+    doc: &'a Document,
+    copies: std::cell::OnceCell<std::collections::BTreeSet<u64>>,
+}
+
+impl<'a> Copies<'a> {
+    fn new(doc: &'a Document) -> Self {
+        Copies { doc, copies: std::cell::OnceCell::new() }
+    }
+
+    fn contains(&self, component: u64) -> bool {
+        self.copies
+            .get_or_init(|| {
+                let mut seen = std::collections::BTreeSet::new();
+                self.doc.active_occurrences().filter(|o| !seen.insert(o.component)).map(|o| o.component).collect()
+            })
+            .contains(&component)
+    }
+}
+
+/// Whether `link` of a sketch in part `author` reads a body of another part it keeps no frame
+/// for: the cheap test before anything is captured. Its own part's bodies are never pinned.
+fn link_lacks_frame(doc: &Document, raw: &ModelState, author: u64, link: &Link, copies: &Copies) -> bool {
+    // A link to one copy of a part placed more than once follows that copy and never keeps a
+    // frame: one that names the copy's path, or one whose part has more than one active placement
+    // of its own. (A part placed twice only through its parents is found by the walk instead.)
+    link_may_keep_frames(link)
         && link
             .source
-            .bodies()
+            .pinnable_bodies()
             .iter()
             .filter_map(|name| raw.body(name))
             .map(|body| doc.model_body_component(body))
-            .any(|component| component != author && !copy(component) && !link.body_placements.iter().any(|pin| pin.component == component))
+            .any(|component| component != author && !link.body_placements.iter().any(|pin| pin.component == component) && !copies.contains(component))
 }
 
 /// Whether some link of sketch `id` lacks a frame ([`link_lacks_frame`]): nothing is cloned or
 /// walked for a sketch that has none.
 pub fn body_references_missing(doc: &Document, raw: &ModelState, id: u64) -> bool {
+    let copies = Copies::new(doc);
     match doc.feature(id) {
         Some(crate::Feature { component, kind: crate::FeatureKind::Sketch { sketch, .. }, .. }) if *component != 0 => {
-            sketch.links.iter().any(|link| link_lacks_frame(doc, raw, *component, link))
+            sketch.links.iter().any(|link| link_lacks_frame(doc, raw, *component, link, &copies))
         }
         _ => false,
     }
@@ -210,8 +248,9 @@ pub fn missing_body_references(
     let Some(feature) = doc.feature(id).filter(|feature| feature.component != 0) else { return Vec::new() };
     let crate::FeatureKind::Sketch { sketch, .. } = &feature.kind else { return Vec::new() };
     let mut out = Vec::new();
-    for link in sketch.links.iter().filter(|link| link_lacks_frame(doc, raw, feature.component, link)) {
-        let bodies = link.source.bodies();
+    let copies = Copies::new(doc);
+    for link in sketch.links.iter().filter(|link| link_lacks_frame(doc, raw, feature.component, link, &copies)) {
+        let bodies = link.source.pinnable_bodies();
         let Ok(pins) = link_body_placements(doc, raw, feature.component, frame, &link.source, link.placement.as_ref(), placements) else {
             continue;
         };
@@ -343,8 +382,9 @@ fn state_for_link<'a>(
     let inverse = crate::mat_inverse(frame).ok_or_else(|| DocError::Invalid("projection author frame is invalid".into()))?;
     // A body captured with the link (#22837) is placed where it was relative to the author when
     // the link was made; its own geometry (and offset in its component) stays live. A body that
-    // has since gone to another component is read where it is now.
-    for name in link.source.bodies() {
+    // has since gone to another component is read where it is now, and a curve laid on a face
+    // follows the face ([`LinkSource::pinnable_bodies`]).
+    for name in link.source.pinnable_bodies() {
         let Some(body) = raw.body(name) else { continue };
         let component = doc.model_body_component(body);
         let Some(pin) = link.body_placements.iter().find(|pin| pin.component == component && component != *author) else { continue };

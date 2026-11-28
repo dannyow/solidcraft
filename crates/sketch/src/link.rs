@@ -212,6 +212,20 @@ impl LinkSource {
             | LinkSource::Text { .. } => Vec::new(),
         }
     }
+
+    /// The bodies whose placement a link may keep (`Link::body_placements`): [`LinkSource::bodies`]
+    /// without a curve laid on a face, which follows that face where it is now.
+    pub fn pinnable_bodies(&self) -> Vec<&str> {
+        match self {
+            LinkSource::OnSurface { .. } => Vec::new(),
+            LinkSource::Intersection { a, b } => {
+                let mut bodies = a.pinnable_bodies();
+                bodies.extend(b.pinnable_bodies());
+                bodies
+            }
+            other => other.bodies(),
+        }
+    }
 }
 
 /// The description of a source that names a body: "face of Body1", or the kind alone when the

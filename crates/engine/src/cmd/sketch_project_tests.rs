@@ -257,6 +257,26 @@ fn a_copied_link_reading_a_copied_body_and_an_outside_one_keeps_the_outside_fram
 }
 
 #[test]
+fn a_curve_laid_on_another_parts_face_keeps_no_frame_and_follows_the_face() {
+    let mut s = Session::default();
+    run(&mut s, "component.create", json!({"name":"Base", "grounded":false}));
+    run(&mut s, "solid.sphere", json!({"radius":20, "body_name":"Ball"}));
+    run(&mut s, "component.activate", json!({"component":"root"}));
+    run(&mut s, "component.create", json!({"name":"Part", "grounded":false}));
+    let source = run(&mut s, "sketch.create", json!({"plane":"XY", "offset":50}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.line", json!({"points":[[-10,0],[10,0]], "ids":["source"]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "sketch.create", json!({"plane":"XY"}));
+    run(&mut s, "sketch.project_to_surface", json!({"face":[0,0,20], "body":"Ball", "curves":[{"sketch":source, "curve":"source"}]}));
+    run(&mut s, "sketch.finish", json!({}));
+    assert_eq!(pins(&s), 0, "a curve on a face follows the face: nothing is captured when it is made");
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
+    run(&mut s, "occurrence.move", json!({"occurrence":"Base", "translate":[0,0,5]}));
+    assert_eq!(pins(&s), 0, "nor when a part moves");
+    assert!(s.doc.features.iter().all(|f| s.model.result(f.id).is_some_and(|r| r.error.is_none())), "a feature failed");
+}
+
+#[test]
 fn a_frame_for_a_part_the_body_has_left_is_replaced_on_the_next_move() {
     let mut s = plate_on_projected_corner(false);
     let sketch = s.doc.features.iter().find(|f| f.component != 0 && matches!(f.kind, solidcraft_doc::FeatureKind::Sketch { .. })).unwrap().id;

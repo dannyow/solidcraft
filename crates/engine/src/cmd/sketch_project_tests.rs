@@ -277,6 +277,26 @@ fn a_curve_laid_on_another_parts_face_keeps_no_frame_and_follows_the_face() {
 }
 
 #[test]
+fn a_part_whose_second_placement_is_a_suppressed_patterns_counts_as_placed_once() {
+    let mut s = Session::default();
+    run(&mut s, "component.create", json!({"name":"Base", "grounded":false}));
+    run(&mut s, "solid.box", json!({"corner":[0,0,0], "length":20, "width":20, "height":20, "body_name":"Ref"}));
+    run(&mut s, "component.activate", json!({"component":"root"}));
+    let pattern = run(&mut s, "solid.pattern.rectangular", json!({"components":["Base"], "dir1":[0,1,0], "count1":2, "spacing1":60}));
+    run(&mut s, "timeline.suppress", json!({"feature":pattern["feature"], "suppressed":true}));
+    run(&mut s, "component.create", json!({"name":"Part", "grounded":false}));
+    run(&mut s, "sketch.create", json!({"plane":"XY"}));
+    run(&mut s, "sketch.project", json!({"refs":[{"vertex":[20,20,20], "body":"Ref"}]}));
+    run(&mut s, "sketch.line", json!({"points":[[0,0],[20,0],[20,20],[0,20]], "closed":true}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"distance":5, "body_name":"Plate"}));
+    let mut s = saved_before_capture(&s);
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
+    assert_eq!(pins(&s), 1, "the suppressed pattern's copy is no placement: Base is placed once");
+    assert_plate(&mut s, 10.0, "moved");
+}
+
+#[test]
 fn a_frame_for_a_part_the_body_has_left_is_replaced_on_the_next_move() {
     let mut s = plate_on_projected_corner(false);
     let sketch = s.doc.features.iter().find(|f| f.component != 0 && matches!(f.kind, solidcraft_doc::FeatureKind::Sketch { .. })).unwrap().id;

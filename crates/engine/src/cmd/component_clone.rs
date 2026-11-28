@@ -569,6 +569,15 @@ pub(super) fn build(
             same_document: !origin.other_design,
         };
         f.remap_clone(&features, &names, &bodies, &parameters, Some(&placements))?;
+        if let FeatureKind::Sketch { sketch, .. } = &mut f.kind {
+            // A body copied with the sketch is another body in the copy's part: the frame kept for
+            // the original's part says nothing of it, so the copy reads it live until a part is next
+            // moved, which captures it again. A frame kept for a part outside the copy stays: the
+            // copy keeps reading that part where the original did (#22837).
+            for link in &mut sketch.links {
+                link.body_placements.retain(|pin| !components.contains_key(&pin.component));
+            }
+        }
         if f.profile_frame.is_some()
             && let Some(old_sketch) = old.kind.constructor_profile_sketch()
             && features.contains_key(&old_sketch)

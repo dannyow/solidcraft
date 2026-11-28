@@ -225,6 +225,38 @@ fn a_copied_part_reading_a_copied_body_drops_the_originals_frames_and_takes_its_
 }
 
 #[test]
+fn a_copied_link_reading_a_copied_body_and_an_outside_one_keeps_the_outside_frame() {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"base":[0,0,-20], "radius":5, "height":40, "body_name":"Upright"}));
+    let asm = run(&mut s, "component.create", json!({"name":"Asm", "grounded":false}))["component"].as_u64().unwrap();
+    let base = run(&mut s, "component.create", json!({"name":"Base", "grounded":false}))["component"].as_u64().unwrap();
+    run(&mut s, "solid.cylinder", json!({"base":[-20,0,0], "axis":[1,0,0], "radius":4, "height":40, "body_name":"Cross"}));
+    run(&mut s, "component.activate", json!({"component":"Asm"}));
+    run(&mut s, "component.create", json!({"name":"Part", "grounded":false}));
+    let original = run(&mut s, "sketch.create", json!({"plane":"XY"}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.intersection_curve", json!({"a":{"body":"Upright"}, "b":{"body":"Cross"}}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "component.activate", json!({"component":"root"}));
+    let components = |s: &Session, id: u64| {
+        let mut c: Vec<u64> = s.doc.sketch(id).unwrap().links[0].body_placements.iter().map(|p| p.component).collect();
+        c.sort();
+        c
+    };
+    assert_eq!(components(&s, original), vec![0, base]);
+    run(&mut s, "component.paste_new", json!({"component":asm, "translate":[0,-60,0]}));
+    let copy = s
+        .doc
+        .features
+        .iter()
+        .find(|f| f.id != original && matches!(&f.kind, solidcraft_doc::FeatureKind::Sketch { sketch, .. } if !sketch.links.is_empty()))
+        .unwrap()
+        .id;
+    assert_eq!(components(&s, original), vec![0, base], "the original keeps its frames");
+    // Its own Base is a copy the original's frame says nothing of; the root's Upright is the same body.
+    assert_eq!(components(&s, copy), vec![0], "the copy drops only the copied part's frame");
+}
+
+#[test]
 fn a_frame_for_a_part_the_body_has_left_is_replaced_on_the_next_move() {
     let mut s = plate_on_projected_corner(false);
     let sketch = s.doc.features.iter().find(|f| f.component != 0 && matches!(f.kind, solidcraft_doc::FeatureKind::Sketch { .. })).unwrap().id;

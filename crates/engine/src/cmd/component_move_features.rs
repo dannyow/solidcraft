@@ -47,7 +47,13 @@ pub(super) fn move_features(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "a recorded body transfer can't be moved"));
     }
     // The bodies that move with the features: those they are the origin of.
-    let moved_bodies: BTreeSet<String> = s.body_origins().into_iter().filter(|(_, f)| moving.contains(f)).map(|(body, _)| body).collect();
+    let moved_from: BTreeMap<String, u64> = s
+        .body_origins()
+        .into_iter()
+        .filter(|(_, f)| moving.contains(f))
+        .filter_map(|(body, f)| s.doc.feature(f).map(|f| (body, f.component)))
+        .collect();
+    let moved_bodies: BTreeSet<String> = moved_from.keys().cloned().collect();
     if moved_bodies.iter().any(|b| s.doc.body_components.contains_key(b) || s.doc.body_offsets.contains_key(b)) {
         return Err(bad(cmd, "a body that was transferred between components can't be moved with its features"));
     }
@@ -123,6 +129,7 @@ pub(super) fn move_features(s: &mut Session, p: &Value) -> Result<Value> {
     // the component they were authored in: those that moved are rewritten, nothing else changes.
     for f in &mut doc.features {
         let authored_here = moving.contains(&f.id);
+        let author = f.component;
         let rewrite = |body: &str, path: &mut Vec<u64>, author_path: &mut Vec<u64>| {
             if moved_bodies.contains(body) {
                 *path = dest_path.clone();
@@ -142,6 +149,21 @@ pub(super) fn move_features(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 let author_delta = delta(f.id);
                 solidcraft_doc::project::reframe_link_sketch_placements(sketch, &author_delta, delta)?;
+                // A body moved to `dest` keeps the frame its link holds, in `dest`'s terms (#22837).
+                for link in &mut sketch.links {
+                    let mut added = Vec::new();
+                    for old in link.source.pinnable_bodies().iter().filter_map(|body| moved_from.get(*body)) {
+                        let pin = link.body_placements.iter().find(|pin| pin.component == *old);
+                        if let (Some(pin), Some(inverse)) = (pin, mat_inverse(&mat_mul(&to_dest, &s.doc.component_transform(*old)))) {
+                            added.push(solidcraft_sketch::BodyPlacement { component: dest, placement: mat_mul(&pin.placement, &inverse) });
+                        }
+                    }
+                    for pin in added {
+                        if pin.component != author && !link.body_placements.iter().any(|saved| saved.component == pin.component) {
+                            link.body_placements.push(pin);
+                        }
+                    }
+                }
                 solidcraft_doc::reframe_plane_placements(plane, &author_delta, delta)?;
                 if let Some(anchor) = crate::cmd::sketch::face::anchor_mut(plane) {
                     let moved_body = moved_bodies.contains(&anchor.target.body);

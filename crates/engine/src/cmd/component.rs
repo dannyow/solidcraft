@@ -1058,6 +1058,12 @@ fn move_sketches(s: &mut Session, p: &Value) -> Result<Value> {
         sketches_to_parts::reauthor(s, *id, to, cmd)?;
         if let Some(f) = s.doc_mut().feature_mut(*id) {
             f.component = to;
+            // A sketch in the root reads parts where they are now: it keeps no body frames (#22837).
+            if let FeatureKind::Sketch { sketch, .. } = &mut f.kind
+                && to == 0
+            {
+                sketch.links.iter_mut().for_each(|link| link.body_placements.clear());
+            }
         }
     }
     reply(MoveSketchesResult { sketches: ids, component: to, param_warnings: Vec::new() })

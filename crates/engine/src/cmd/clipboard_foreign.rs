@@ -282,6 +282,8 @@ pub(super) fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             let source = |id| transforms.get(&id).copied().unwrap_or(solidcraft_doc::IDENTITY);
             solidcraft_doc::project::reframe_link_sketch_placements(sketch, transform, source)?;
             solidcraft_doc::reframe_plane_placements(plane, transform, source)?;
+            // The frames name the other design's parts (#22837).
+            sketch.links.iter_mut().for_each(|link| link.body_placements.clear());
         }
         feature.remap_clone(&ids, &names, &BTreeMap::new(), &mapped, None)?;
         if let FeatureKind::Sketch { plane, sketch } = &mut feature.kind {

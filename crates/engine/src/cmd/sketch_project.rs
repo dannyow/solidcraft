@@ -346,11 +346,12 @@ pub(super) fn author_path(s: &Session, doc: &Document, id: u64, sk: &Sketch) -> 
 /// What a reference picked for sketch `id` reads: the source, and for geometry of another
 /// component the exact placement it is read from (its `path`, or the instance its world body
 /// name names: "Body1 (A:2)"), with picked points moved into that body's own frame. A part
-/// placed only once keeps the ordinary link path, including uncaptured source moves. Geometry
+/// placed only once takes no path: its link keeps the frame captured when it is made (#22837),
+/// read in the design's placements (uncaptured moves included, the exploded view not). Geometry
 /// of the sketch's own component at its own placement is also an ordinary link. Another placement
 /// of the sketch's own component, or a part inside one, is refused only with `strict`: the sketch
-/// would shape every copy of the part from one copy's position. Otherwise main's source and ordinary
-/// placement are kept. Unambiguous references to another component still follow the picked copy.
+/// would shape every copy of the part from one copy's position. Otherwise the source is kept
+/// without a path. A reference to one copy of another component follows the picked copy.
 pub(super) fn pick(
     s: &Session,
     doc: &Document,
@@ -392,8 +393,8 @@ pub(super) fn pick(
                     Ok((legacy, None))
                 };
             }
-            // Preserve main's refresh of a singly placed part, including pending moves.
-            // The root has no occurrence to move and retains its explicit root identity.
+            // A part placed once takes no path: the link keeps its captured frame instead (#22837).
+            // The root has no occurrence to move and keeps its explicit root identity.
             if found.component != 0 && doc.placements().iter().filter(|(component, ..)| *component == found.component).take(2).count() == 1 {
                 return Ok((src, None));
             }
@@ -601,12 +602,17 @@ pub(super) fn wire_context(
 
 /// Keep candidate feature edits while overlaying uncommitted occurrence placements.
 fn placed_candidate<'a>(s: &Session, doc: &'a Document) -> std::borrow::Cow<'a, Document> {
-    if s.pending_moves.is_empty() {
+    placed_with(doc, &s.pending_moves)
+}
+
+/// `doc` with the occurrences in `moves` placed there.
+fn placed_with<'a>(doc: &'a Document, moves: &std::collections::BTreeMap<u64, solidcraft_doc::Mat>) -> std::borrow::Cow<'a, Document> {
+    if moves.is_empty() {
         return std::borrow::Cow::Borrowed(doc);
     }
     let mut placed = doc.clone();
     for o in &mut placed.occurrences {
-        if let Some(m) = s.pending_moves.get(&o.id) {
+        if let Some(m) = moves.get(&o.id) {
             o.transform = *m;
         }
     }
@@ -615,6 +621,17 @@ fn placed_candidate<'a>(s: &Session, doc: &'a Document) -> std::borrow::Cow<'a, 
 
 fn owner_frame(s: &Session, doc: &Document, comp: u64) -> solidcraft_doc::Mat {
     if comp == s.active_component { s.active_component_frame() } else { doc.component_transform(comp) }
+}
+
+/// [`sketch_frame`] read in `design` (the design's placements, no exploded view), the active
+/// placement included.
+fn design_frame(s: &Session, design: &Document, id: u64) -> Option<(u64, solidcraft_doc::Mat)> {
+    let comp = design.feature(id).map(|f| f.component).unwrap_or(0);
+    match attachment(design, id) {
+        Some(anchor) => anchor.author_frame(design, comp).ok().map(|frame| (comp, frame)),
+        None if comp == s.active_component => design.path_placement(&s.active_path()).map(|(_, frame)| (comp, frame)),
+        None => Some((comp, design.component_transform(comp))),
+    }
 }
 
 /// The author component and its placement used by [`state_for_sketch`], including a face
@@ -688,7 +705,7 @@ pub(crate) fn capture_body_links_after_move(
             },
             None => before.component_transform(comp),
         };
-        let pins = solidcraft_doc::project::missing_body_references(&before, &raw, id, &frame, &mut walk);
+        let pins = solidcraft_doc::project::missing_body_references(&before, &raw, id, &frame, attachment(&before, id), &mut walk);
         if !pins.is_empty() {
             let sources: Vec<(String, LinkSource)> =
                 sketch_store::read(&before, id).map(|sk| sk.links.iter().map(|l| (l.id.clone(), l.source.clone())).collect()).unwrap_or_default();
@@ -932,7 +949,7 @@ fn add_link_unless_present(
         let body_placements = match sketch_frame(s, doc, id) {
             Some((author, frame)) => {
                 let raw = s.model.state_before(id);
-                solidcraft_doc::project::capture_link_body_placements(doc, &raw, author, &frame, &r.source, Some(&placement))?
+                solidcraft_doc::project::capture_link_body_placements(doc, &raw, author, &frame, &r.source, Some(&placement), attachment(doc, id))?
             }
             None => Vec::new(),
         };
@@ -950,6 +967,7 @@ fn add_link_unless_present(
         }
         return Ok(Some(link));
     }
+    let unplaced = doc;
     let doc = placed_candidate(s, doc);
     let (vals, _) = doc.param_values();
     let raw = s.model.state_before(id);
@@ -985,12 +1003,17 @@ fn add_link_unless_present(
     // The link is the edge or vertex that was picked, not whichever is nearest the picked point later.
     let edge_name = solidcraft_doc::project::resolved_edge_name(&st, &r);
     let vertex_name = solidcraft_doc::project::resolved_vertex_name(&st, &r);
-    let (sketch_placements, body_placements) = match frame {
-        Some((author, frame)) => (
-            solidcraft_doc::project::capture_link_sketch_placements(&doc, author, &frame, &r.source)?,
-            solidcraft_doc::project::capture_link_body_placements(&doc, &raw, author, &frame, &r.source, None)?,
-        ),
-        None => (Vec::new(), Vec::new()),
+    // Body frames come from the design's placements: the exploded view is display only.
+    let design = placed_with(unplaced, &Session::uncaptured_of(&s.pending_moves, &s.exploded));
+    let body_placements = match design_frame(s, &design, id) {
+        Some((author, frame)) => {
+            solidcraft_doc::project::capture_link_body_placements(&design, &raw, author, &frame, &r.source, None, attachment(&design, id))?
+        }
+        None => Vec::new(),
+    };
+    let sketch_placements = match frame {
+        Some((author, frame)) => solidcraft_doc::project::capture_link_sketch_placements(&doc, author, &frame, &r.source)?,
+        None => Vec::new(),
     };
     let link = sk.add_link_with_wires(kind, r.source, &r.geom, &r.wires)?;
     // A face's curves keep the names of the edges they stand for, which find them again when

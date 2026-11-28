@@ -89,13 +89,15 @@ pub fn capture_link_body_placements(
     frame: &crate::Mat,
     source: &LinkSource,
     placement: Option<&LinkPlacement>,
+    anchor: Option<&crate::FaceAnchor>,
 ) -> Result<Vec<solidcraft_sketch::BodyPlacement>> {
     let mut placements = None;
-    link_body_placements(doc, raw, author, frame, source, placement, &mut placements)
+    link_body_placements(doc, raw, author, frame, source, placement, anchor, &mut placements)
 }
 
 /// [`capture_link_body_placements`] with the design's placements expanded at most once, and only
 /// when a body of a part other than the author's is met (`placements` keeps them between calls).
+#[allow(clippy::too_many_arguments)]
 fn link_body_placements(
     doc: &Document,
     raw: &ModelState,
@@ -103,6 +105,7 @@ fn link_body_placements(
     frame: &crate::Mat,
     source: &LinkSource,
     placement: Option<&LinkPlacement>,
+    anchor: Option<&crate::FaceAnchor>,
     placements: &mut PlacementWalk,
 ) -> Result<Vec<solidcraft_sketch::BodyPlacement>> {
     let bodies = source.pinnable_bodies();
@@ -141,7 +144,9 @@ fn link_body_placements(
                 continue;
             }
         }
-        keep(component, crate::mat_mul(&inverse, &doc.component_transform(component)))?;
+        // A sketch on a face reads the face's part where its attachment holds it.
+        let held = anchor.filter(|anchor| anchor.component == component).and_then(|anchor| anchor.placement);
+        keep(component, held.unwrap_or_else(|| crate::mat_mul(&inverse, &doc.component_transform(component))))?;
     }
     Ok(out)
 }
@@ -243,6 +248,7 @@ pub fn missing_body_references(
     raw: &ModelState,
     id: u64,
     frame: &crate::Mat,
+    anchor: Option<&crate::FaceAnchor>,
     placements: &mut PlacementWalk,
 ) -> Vec<(String, Vec<solidcraft_sketch::BodyPlacement>)> {
     let Some(feature) = doc.feature(id).filter(|feature| feature.component != 0) else { return Vec::new() };
@@ -251,7 +257,7 @@ pub fn missing_body_references(
     let copies = Copies::new(doc);
     for link in sketch.links.iter().filter(|link| link_lacks_frame(doc, raw, feature.component, link, &copies)) {
         let bodies = link.source.pinnable_bodies();
-        let Ok(pins) = link_body_placements(doc, raw, feature.component, frame, &link.source, link.placement.as_ref(), placements) else {
+        let Ok(pins) = link_body_placements(doc, raw, feature.component, frame, &link.source, link.placement.as_ref(), anchor, placements) else {
             continue;
         };
         // Saved frames stay as they are for every part the link still reads, and the parts it has

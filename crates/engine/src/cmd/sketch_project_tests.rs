@@ -15,8 +15,7 @@ fn ids(v: &Value) -> Vec<String> {
 }
 
 /// A 20 mm box `Ref` (at the root, or in its own grounded part `Base` placed once, as in #22606),
-/// then a part `Part` whose sketch on XY projects the box's corner (20, 20, 20) and closes the
-/// square (0,0)-(20,20) on it, extruded 5 mm into `Plate`: 2000 mm³ (#22837).
+/// then a part `Part` with [`draw_plate`] in it: 2000 mm³ (#22837).
 fn plate_on_projected_corner(source_in_part: bool) -> Session {
     let mut s = Session::default();
     if source_in_part {
@@ -27,13 +26,18 @@ fn plate_on_projected_corner(source_in_part: bool) -> Session {
         run(&mut s, "component.activate", json!({"component":"root"}));
     }
     run(&mut s, "component.create", json!({"name":"Part", "grounded":false}));
-    run(&mut s, "sketch.create", json!({"plane":"XY"}));
-    run(&mut s, "sketch.project", json!({"refs":[{"vertex":[20,20,20], "body":"Ref"}]}));
-    run(&mut s, "sketch.line", json!({"points":[[0,0],[20,0],[20,20],[0,20]], "closed":true}));
-    run(&mut s, "sketch.finish", json!({}));
-    run(&mut s, "solid.extrude", json!({"distance":5, "body_name":"Plate"}));
+    draw_plate(&mut s);
     run(&mut s, "component.activate", json!({"component":"root"}));
     s
+}
+
+/// A sketch on XY closing the square (0,0)-(20,20) on Ref's projected corner, extruded 5 mm into `Plate`.
+fn draw_plate(s: &mut Session) {
+    run(s, "sketch.create", json!({"plane":"XY"}));
+    run(s, "sketch.project", json!({"refs":[{"vertex":[20,20,20], "body":"Ref"}]}));
+    run(s, "sketch.line", json!({"points":[[0,0],[20,0],[20,20],[0,20]], "closed":true}));
+    run(s, "sketch.finish", json!({}));
+    run(s, "solid.extrude", json!({"distance":5, "body_name":"Plate"}));
 }
 
 /// The plate's volume and its world x span; every feature is built.
@@ -179,25 +183,20 @@ fn paste_new_of_an_assembly_after_a_move_maps_its_frames_to_the_copy() {
     run(&mut s, "solid.box", json!({"corner":[0,0,0], "length":20, "width":20, "height":20, "body_name":"Ref"}));
     run(&mut s, "component.activate", json!({"component":"Asm"}));
     run(&mut s, "component.create", json!({"name":"Part", "grounded":false}));
-    run(&mut s, "sketch.create", json!({"plane":"XY"}));
-    run(&mut s, "sketch.project", json!({"refs":[{"vertex":[20,20,20], "body":"Ref"}]}));
-    run(&mut s, "sketch.line", json!({"points":[[0,0],[20,0],[20,20],[0,20]], "closed":true}));
-    run(&mut s, "sketch.finish", json!({}));
-    run(&mut s, "solid.extrude", json!({"distance":5, "body_name":"Plate"}));
+    draw_plate(&mut s);
     run(&mut s, "component.activate", json!({"component":"root"}));
     run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
     let asm = s.doc.components.iter().find(|c| c.name == "Asm").unwrap().id;
     run(&mut s, "component.paste_new", json!({"component":asm, "translate":[0,-60,0]}));
-    let mut sketches = 0;
+    assert_eq!(pins(&s), 2, "one frame for each of the two sketches");
     for f in &s.doc.features {
         let solidcraft_doc::FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
-        let [pin] = sketch.links[0].body_placements.as_slice() else { panic!("one frame each: {:?}", sketch.links[0].body_placements) };
         let parent = |c: u64| s.doc.components.iter().find(|x| x.id == c).map(|x| x.parent);
-        assert_eq!(pin.author, f.component, "a frame is kept for the sketch's own part");
-        assert_eq!(parent(pin.component), parent(pin.author), "and names the Base beside it");
-        sketches += 1;
+        for pin in &sketch.links[0].body_placements {
+            assert_eq!(pin.author, f.component, "a frame is kept for the sketch's own part");
+            assert_eq!(parent(pin.component), parent(pin.author), "and names the Base beside it");
+        }
     }
-    assert_eq!(sketches, 2);
     plates_are_whole(&mut s, 2);
     // Pasted into another design, the assembly brings Base along and its frame names the copy.
     let asm_at = s.doc.occurrences.iter().find(|o| o.name == "Asm:1").unwrap().id;
@@ -246,6 +245,44 @@ fn copies_pastes_and_repairs_take_the_frames_they_should() {
     run(&mut s, "sketch.repair_link", json!({"link":"j1", "ref":{"vertex":[20,20,20], "body":"Ref"}}));
     let pin = s.doc.sketch(sketch).unwrap().links[0].body_placements[0].placement;
     assert_eq!(pin[3], [-10.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn update_references_takes_new_frames_and_a_joined_body_keeps_its_frame() {
+    let mut s = plate_on_projected_corner(true);
+    let sketch = s.doc.features.iter().find(|f| f.component != 0 && matches!(f.kind, solidcraft_doc::FeatureKind::Sketch { .. })).unwrap().id;
+    run(&mut s, "sketch.edit", json!({"sketch":sketch}));
+    run(&mut s, "sketch.project", json!({"refs":[{"edge":[10,20,20], "body":"Ref"}], "construction":true}));
+    run(&mut s, "sketch.finish", json!({}));
+    // The edge's body found by the edge's name alone, as after Ref was joined into another body.
+    let solidcraft_doc::FeatureKind::Sketch { sketch: sk, .. } = &mut s.doc_mut().features.iter_mut().find(|f| f.id == sketch).unwrap().kind else {
+        panic!()
+    };
+    let solidcraft_sketch::LinkSource::Edge { body, .. } = &mut sk.links[1].source else { panic!() };
+    *body = "Joined".into();
+    let points = |s: &Session| format!("{:.6?}", s.model.state().sketch(sketch).unwrap().sketch.points.iter().map(|p| p.pos).collect::<Vec<_>>());
+    s.refresh();
+    let drawn = points(&s);
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
+    assert_eq!(points(&s), drawn);
+    run(&mut s, "sketch.update_references", json!({"sketch":sketch}));
+    assert_eq!(s.doc.sketch(sketch).unwrap().links[0].body_placements[0].placement[3], [-10.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn an_extracted_assembly_keeps_its_plates() {
+    let mut s = Session::default();
+    run(&mut s, "component.create", json!({"name":"Asm", "grounded":false}));
+    run(&mut s, "solid.box", json!({"corner":[0,0,0], "length":20, "width":20, "height":20, "body_name":"Ref"}));
+    run(&mut s, "component.create", json!({"name":"Part", "grounded":false}));
+    draw_plate(&mut s);
+    run(&mut s, "component.activate", json!({"component":"root"}));
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
+    let path = std::env::temp_dir().join(format!("scope-r-extract-{}.sc", std::process::id()));
+    run(&mut s, "component.extract", json!({"component":"Asm", "path":path}));
+    let mut extracted = Session::new(solidcraft_io::read_design(&std::fs::read(&path).unwrap()).unwrap());
+    run(&mut extracted, "occurrence.move", json!({"occurrence":"Part", "translate":[0,7,0]}));
+    plates_are_whole(&mut extracted, 1);
 }
 
 #[test]

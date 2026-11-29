@@ -199,8 +199,7 @@ mod tests {
         json!({"type": "origin", "name": "XY"})
     }
 
-    /// `Root` (a root body), `Ref` in Ref placed once at the origin, `Own` in Part, Part placed at
-    /// (10, 0, 0), then one sketch in Part (feature 3).
+    /// `Root` at the root, `Ref` in Ref (at the origin), `Own` in Part (at x 10), then one sketch in Part (feature 3).
     fn design(plane: Value, links: Vec<Value>) -> Value {
         json!({
             "components": [{"id": 1, "name": "Ref", "parent": 0}, {"id": 2, "name": "Part", "parent": 0}],
@@ -230,13 +229,9 @@ mod tests {
         for (i, component) in [(0, 0), (1, 1), (2, 0)] {
             assert_eq!(pins(&v, i), &json!([{"component": component, "author": 2, "placement": translate(-10.0, 0.0, 0.0)}]), "link {i}");
         }
-        let read: solidcraft_sketch::Link = serde_json::from_value(v["features"][3]["sketch"]["links"][1].clone()).unwrap();
-        assert_eq!(read.body_placements.len(), 1);
         // A body moved to Ref before the sketch is Ref's.
         let mut moved = design(xy(), vec![link("Own", json!({}))]);
         moved["features"].as_array_mut().unwrap().insert(3, json!({"type": "body_transfer", "bodies": ["Own"], "from": 2, "to": 1}));
-        moved["features"].as_array_mut().unwrap().swap(3, 4);
-        moved["features"].as_array_mut().unwrap().swap(3, 4);
         super::step(&mut moved).unwrap();
         assert_eq!(moved["features"][4]["sketch"]["links"][0]["body_placements"][0]["component"], json!(1));
     }

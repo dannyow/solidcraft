@@ -125,10 +125,7 @@ impl Painter {
             device: device.clone(),
             queue: queue.clone(),
             target_format: FORMAT,
-            msaa_samples: 1,
-            msaa_supported: vec![1],
             renderer: renderer.clone(),
-            device_lost: egui_wgpu::DeviceLost::default(),
         };
         // The desktop app's depth (24 bits; 32 where every adapter has float depth with
         // stencil), stencil and MSAA request (4x).

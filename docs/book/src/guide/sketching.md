@@ -356,11 +356,14 @@ made, so joint motion carries the two parts together. A sketch of a component pl
 once is read from the placement its `path` names, as body geometry is.
 
 An edge, face, vertex or whole body of the root or of a part placed once is kept the same way
-in a part's sketch that is not on a face: the projection keeps the place it had relative to the
-sketch's part when it was made, so moving either part, by hand or by a joint, moves the sketch
-with its part and does not reshape it. The body's own shape is still followed. A design saved
-before this keeps the places its file holds. A sketch moved to another part or to the root reads
-such bodies where they are now. Projections from repeated placements follow captured
+in a part's sketch, whether it is projected, intersected or included, and a whole body's
+silhouette too: the projection keeps the place it had relative to the sketch's part when it was
+made, so moving either part, by hand or by a joint, moves the sketch with its part and does not
+reshape it. The body's own shape is still followed. This holds in a sketch whose plane is not
+picked on the model (a face, edges or points) and whose 3D curves are not held to a model plane,
+and not in a design with Capture Position steps; those read every part where it is now. A design
+saved before this keeps the places its file holds. A sketch moved to another part or to the root
+reads such bodies where they are now. Projections from repeated placements follow captured
 positions: a move kept pending (`occurrence.move` with `capture: false`) is not followed until
 it is captured. With **Projection display and picking** enabled, each projection is listed
 under its sketch in the browser and history, with the placement it reads and its state (lost,
@@ -368,7 +371,8 @@ frozen, pending). Its eye hides it without changing the sketch (it still bounds 
 its menu offers:
 
 - **Update References** (`sketch.update_references {sketch?, capture?, files?}`) reads every
-  projection where its source is now, solves and stores the sketch and rebuilds what follows,
+  projection where its source is now (a kept place is taken again from where the parts stand,
+  which is how a projection follows a part moved on purpose), solves and stores the sketch and rebuilds what follows,
   reporting each projection changed, unchanged, frozen or lost and any feature that failed.
   `capture: true` first captures the pending moves of the placements it reads; `files: true`
   first runs **Update Links** for each linked design, and reports a design whose file cannot

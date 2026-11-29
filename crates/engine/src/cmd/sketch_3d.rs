@@ -982,8 +982,11 @@ pub(super) fn dimension_3d(s: &mut Session, p: &Value, cmd: &str) -> Result<Opti
         solidcraft_doc::FeatureKind::Sketch { plane, .. } => super::sketch::face::anchor(plane),
         _ => None,
     });
+    // Read as evaluation reads it, kept body frames included (#22837).
     let raw = s.model.state_before(id);
-    solidcraft_doc::project::refresh_links_at(&doc, &vals, &raw, &st, &plane, &mut solved, attachment, Some(&frame))
+    let frames = super::sketch_project::keeps_frames(&doc, id, &solved);
+    let placed = solidcraft_doc::project::Placed { raw: &raw, component: frame.0, frames };
+    solidcraft_doc::project::refresh_sketch_links(&doc, &vals, placed, &st, &plane, &mut solved, attachment, Some(&frame))
         .map_err(|e| bad(cmd, e.to_string()))?;
     if solved.links.iter().any(|link| link.lost) {
         return Err(bad(cmd, "a linked reference is lost; repair it before measuring a new 3D dimension"));

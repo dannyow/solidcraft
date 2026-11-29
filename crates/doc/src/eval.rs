@@ -6236,6 +6236,18 @@ fn placement_digest(doc: &Document, f: &Feature, st: Option<&ModelState>) -> u64
                     reads.link_with_pins(doc, st, &link.source, &pinned);
                     continue;
                 }
+                // A body kept at the frame it was drawn in (#22837) reads no placement: its frame is
+                // hashed instead, so moving either part rebuilds nothing.
+                let kept = crate::project::sketch_keeps_body_frames(plane, &sketch.wire_constraints)
+                    .then(|| link.source.pinnable_body().and_then(|name| st?.body(name)))
+                    .flatten()
+                    .and_then(|body| crate::project::body_pin(&link.body_placements, f.component, doc.model_body_component(body)));
+                if let Some(pin) = kept {
+                    "kept body frame".hash(&mut h);
+                    hash_placement(pin, &mut h);
+                    has_captured_anchor = true;
+                    continue;
+                }
                 match &link.placement {
                     // Read at that placement, not at its component's first one.
                     Some(p) => reads.placed.push((p.author.clone(), p.source.clone())),
@@ -22965,6 +22977,8 @@ fn eval_sketch(
     warning: &mut Option<String>,
     lost_names: crate::project::LostNames,
 ) -> Result<()> {
+    // Whether its links read the body frames they keep (#22837), from the plane as given.
+    let frames = crate::project::sketch_keeps_body_frames(plane, &sketch.wire_constraints);
     let anchor = crate::face_anchor::plane_face_anchor(plane);
     let anchor_only = |anchor: &crate::FaceAnchor| {
         !plane_outer_reads_geometry(plane)
@@ -23022,7 +23036,7 @@ fn eval_sketch(
         Some(Ok(frame)) => frame,
         _ => doc.component_transform(f.component),
     };
-    let placed = crate::project::Placed { raw: st, component: f.component };
+    let placed = crate::project::Placed { raw: st, component: f.component, frames };
     let mut warns = {
         let _sp = solidcraft_profile::span("sketch", "links");
         crate::project::refresh_sketch_links_with(doc, vals, placed, &fst, &plane, &mut sk, anchor, lost_names, Some(&(f.component, link_frame)))?
@@ -23365,7 +23379,7 @@ fn plane_is_fixed(plane: &PlaneRef) -> bool {
 
 /// Whether resolving `plane` reads the model's bodies or sketches (a face, edges, points),
 /// rather than only the origin planes, numbers and construction planes.
-fn plane_reads_geometry(plane: &PlaneRef) -> bool {
+pub(crate) fn plane_reads_geometry(plane: &PlaneRef) -> bool {
     match plane {
         PlaneRef::Origin { .. } | PlaneRef::Custom { .. } | PlaneRef::Datum { .. } | PlaneRef::Placed { .. } | PlaneRef::Construction { .. } => false,
         PlaneRef::AtAngle { line: Some(_), .. } | PlaneRef::AtAngle { pivot: Some(_), .. } => true,

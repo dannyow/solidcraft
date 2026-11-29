@@ -143,6 +143,15 @@ pub(super) fn move_features(s: &mut Session, p: &Value) -> Result<Value> {
                 let author_delta = delta(f.id);
                 solidcraft_doc::project::reframe_link_sketch_placements(sketch, &author_delta, delta)?;
                 solidcraft_doc::reframe_plane_placements(plane, &author_delta, delta)?;
+                // A body moving with its features keeps its kept frame (#22837): the frame now names
+                // `dest`, whose geometry was moved by the same delta, so the sketch reads it in place.
+                for link in sketch.links.iter_mut().filter(|l| l.source.pinnable_body().is_some_and(|b| moved_bodies.contains(b))) {
+                    link.body_placements.retain_mut(|pin| {
+                        let Some(back) = mat_inverse(&mat_mul(&to_dest, &s.doc.component_transform(pin.component))) else { return false };
+                        (pin.placement, pin.component) = (mat_mul(&pin.placement, &back), dest);
+                        pin.component != pin.author && solidcraft_doc::is_placement(&pin.placement)
+                    });
+                }
                 if let Some(anchor) = crate::cmd::sketch::face::anchor_mut(plane) {
                     let moved_body = moved_bodies.contains(&anchor.target.body);
                     let author_delta = if authored_here {

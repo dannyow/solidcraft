@@ -346,7 +346,8 @@ pub(super) fn author_path(s: &Session, doc: &Document, id: u64, sk: &Sketch) -> 
 /// What a reference picked for sketch `id` reads: the source, and for geometry of another
 /// component the exact placement it is read from (its `path`, or the instance its world body
 /// name names: "Body1 (A:2)"), with picked points moved into that body's own frame. A part
-/// placed only once keeps the ordinary link path, including uncaptured source moves. Geometry
+/// placed only once takes no path: its link keeps the body frame captured when it is made
+/// ([`kept_body_frames`], #22837). Geometry
 /// of the sketch's own component at its own placement is also an ordinary link. Another placement
 /// of the sketch's own component, or a part inside one, is refused only with `strict`: the sketch
 /// would shape every copy of the part from one copy's position. Otherwise main's source and ordinary
@@ -392,7 +393,7 @@ pub(super) fn pick(
                     Ok((legacy, None))
                 };
             }
-            // Preserve main's refresh of a singly placed part, including pending moves.
+            // A part placed once takes no path: the link keeps its body frame instead (#22837).
             // The root has no occurrence to move and retains its explicit root identity.
             if found.component != 0 && doc.placements().iter().filter(|(component, ..)| *component == found.component).take(2).count() == 1 {
                 return Ok((src, None));
@@ -637,6 +638,31 @@ fn sketch_frame(s: &Session, doc: &Document, id: u64) -> Option<(u64, solidcraft
     }
 }
 
+/// Whether sketch `id` (being edited as `sk`) keeps body frames
+/// ([`solidcraft_doc::project::sketch_keeps_body_frames`]).
+pub(super) fn keeps_frames(doc: &Document, id: u64, sk: &Sketch) -> bool {
+    doc.feature(id).is_some_and(
+        |f| matches!(&f.kind, FeatureKind::Sketch { plane, .. } if solidcraft_doc::project::sketch_keeps_body_frames(plane, &sk.wire_constraints)),
+    )
+}
+
+/// The body frame a link of sketch `id` made now keeps (#22837), taken in `doc`, the design's own
+/// placements (a pending move or the exploded view is display only), in the frame evaluation
+/// reads the sketch in.
+pub(super) fn kept_body_frames(
+    s: &Session,
+    doc: &Document,
+    id: u64,
+    sk: &Sketch,
+    source: &LinkSource,
+    placement: Option<&LinkPlacement>,
+) -> Vec<solidcraft_sketch::BodyPlacement> {
+    let Some(author) = doc.feature(id).map(|f| f.component) else { return Vec::new() };
+    let raw = s.model.state_before(id);
+    let frame = doc.component_transform(author);
+    solidcraft_doc::project::capture_link_body_placements(doc, &raw, author, &frame, source, placement, keeps_frames(doc, id, sk))
+}
+
 /// Re-resolve the links of a sketch being edited (`sk`, a copy of the stored sketch `id`)
 /// against the model before it, so edits see current reference geometry. Returns warnings.
 ///
@@ -653,8 +679,8 @@ pub(super) fn refresh(s: &Session, doc: &Document, id: u64, sk: &mut Sketch) -> 
     }
     #[cfg(test)]
     refresh_count::record();
-    // Links to an exact placement read the captured placements, as evaluation does; the rest
-    // read the model where the viewport shows it, uncaptured moves too.
+    // Links to an exact placement and kept body frames read the captured placements, as
+    // evaluation does; the rest read the model where the viewport shows it, uncaptured moves too.
     let captured = doc;
     let doc = placed_candidate(s, doc);
     let (vals, _) = doc.param_values();
@@ -669,7 +695,11 @@ pub(super) fn refresh(s: &Session, doc: &Document, id: u64, sk: &mut Sketch) -> 
     };
     let Ok(plane) = sketch_plane(&doc, id, &st) else { return Vec::new() };
     let frame = sketch_frame(s, &doc, id);
-    let placed = solidcraft_doc::project::Placed { raw: &raw, component: doc.feature(id).map(|f| f.component).unwrap_or(0) };
+    let placed = solidcraft_doc::project::Placed {
+        raw: &raw,
+        component: doc.feature(id).map(|f| f.component).unwrap_or(0),
+        frames: keeps_frames(captured, id, sk),
+    };
     let refreshed = solidcraft_doc::project::refresh_sketch_links(captured, &vals, placed, &st, &plane, sk, attachment, frame.as_ref());
     // A link whose named face or edge is gone fails the sketch when it is evaluated; while it is
     // edited, that is what the refresh says.
@@ -760,7 +790,7 @@ pub(super) fn resolve_new_placed(
     let shown = placed_candidate(s, doc);
     let framed = state_for_sketch(s, &shown, id, &raw, &src.bodies())?;
     let plane = sketch_plane(&shown, id, &framed)?;
-    let placed = solidcraft_doc::project::Placed { raw: &raw, component: doc.feature(id).map(|f| f.component).unwrap_or(0) };
+    let placed = solidcraft_doc::project::Placed { raw: &raw, component: doc.feature(id).map(|f| f.component).unwrap_or(0), frames: false };
     let (r, relative) = solidcraft_doc::project::resolve_placed(doc, &vals, placed, &plane, kind, src, placement)?;
     // A mesh body's face is found again by its point, not a name (#13464), as on the ordinary path.
     let named = |body: &str| raw.body(body).filter(|body| !body.body.is_mesh());
@@ -790,7 +820,8 @@ pub(super) fn link_pieces(
     let named: Vec<&str> = sketch.iter().flat_map(|sk| sk.links.iter()).filter(|l| links.contains(&l.id)).flat_map(|l| l.source.bodies()).collect();
     let framed = state_for_sketch(s, &shown, id, &raw, &named).map_err(|e| e.to_string());
     let plane = framed.as_ref().map_err(Clone::clone).and_then(|framed| sketch_plane(&shown, id, framed).map_err(|e| e.to_string()));
-    let placed = solidcraft_doc::project::Placed { raw: &raw, component: doc.feature(id).map(|f| f.component).unwrap_or(0) };
+    let frames = sketch.as_ref().is_some_and(|sk| keeps_frames(doc, id, sk));
+    let placed = solidcraft_doc::project::Placed { raw: &raw, component: doc.feature(id).map(|f| f.component).unwrap_or(0), frames };
     let anchor = attachment(doc, id);
     let frame = sketch_frame(s, &shown, id);
     links
@@ -837,22 +868,11 @@ fn add_link_unless_present(
     if let Some(placement) = placement {
         let new = resolve_new_placed(s, doc, id, kind, &src, &placement)?;
         let r = new.resolved;
-        // A root body's frame relative to the sketch's part, kept with the link (#22837).
-        let body_placements = match sketch_frame(s, doc, id) {
-            Some((author, frame)) => solidcraft_doc::project::capture_link_body_placements(
-                doc,
-                &s.model.state_before(id),
-                author,
-                &frame,
-                &r.source,
-                Some(&placement),
-                attachment(doc, id).is_some(),
-            )?,
-            None => Vec::new(),
-        };
         if skip_present && r.wires.is_empty() && sk.link_geometry_present(&r.geom) {
             return Ok(None);
         }
+        // A root body's frame relative to the sketch's part, kept with the link (#22837).
+        let body_placements = kept_body_frames(s, doc, id, sk, &r.source, Some(&placement));
         let link = sk.add_link_with_wires(kind, r.source, &r.geom, &r.wires)?;
         sk.set_link_curve_edges(&link, &r.geom, &r.edge_names);
         sk.set_link_wire_curves(&link, &r.exact)?;
@@ -864,6 +884,7 @@ fn add_link_unless_present(
         }
         return Ok(Some(link));
     }
+    let captured = doc;
     let doc = placed_candidate(s, doc);
     let (vals, _) = doc.param_values();
     let raw = s.model.state_before(id);
@@ -903,12 +924,7 @@ fn add_link_unless_present(
         Some((author, frame)) => solidcraft_doc::project::capture_link_sketch_placements(&doc, author, &frame, &r.source)?,
         None => Vec::new(),
     };
-    let body_placements = match frame {
-        Some((author, frame)) => {
-            solidcraft_doc::project::capture_link_body_placements(&doc, &raw, author, &frame, &r.source, None, attachment(&doc, id).is_some())?
-        }
-        None => Vec::new(),
-    };
+    let body_placements = kept_body_frames(s, captured, id, sk, &r.source, None);
     let link = sk.add_link_with_wires(kind, r.source, &r.geom, &r.wires)?;
     // A face's curves keep the names of the edges they stand for, which find them again when
     // the face is read in another order (#18711).

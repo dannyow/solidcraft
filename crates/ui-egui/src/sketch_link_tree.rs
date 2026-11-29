@@ -53,7 +53,9 @@ fn status(app: &SolveApp, sketch: u64, link: &Link) -> Option<&'static str> {
         Some("Frozen")
     } else if shown.unwrap_or(link.lost) {
         Some("Lost")
-    } else if link.placement.iter().flat_map(|p| p.source.iter().chain(&p.author)).any(|o| app.session.uncaptured_moves().contains_key(o)) {
+    } else if link.body_placements.is_empty()
+        && link.placement.iter().flat_map(|p| p.source.iter().chain(&p.author)).any(|o| app.session.uncaptured_moves().contains_key(o))
+    {
         Some("Pending")
     } else {
         None

@@ -636,14 +636,10 @@ fn build_to(
         f.remap_clone(&features, &names, &bodies, &parameters, Some(&placements))?;
         if let FeatureKind::Sketch { sketch, .. } = &mut f.kind {
             // Kept body frames name parts (#22837): the copy's own for a part copied with the
-            // sketch, the same part for one outside the copy, none for another design's part.
+            // sketch, the same part for one outside the copy (another design refuses those).
             for link in &mut sketch.links {
                 link.body_placements.retain_mut(|pin| {
-                    let component = match components.get(&pin.component) {
-                        Some(copy) => *copy,
-                        None if origin.other_design => return false,
-                        None => pin.component,
-                    };
+                    let component = components.get(&pin.component).copied().unwrap_or(pin.component);
                     let Some(author) = components.get(&pin.author) else { return false };
                     (pin.component, pin.author) = (component, *author);
                     true

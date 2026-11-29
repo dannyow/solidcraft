@@ -42,7 +42,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "sketch?: id|name (default: the active sketch, else every sketch with links). Each link: its source, the occurrence placement it \
          reads (path and name) and the placement of the sketch's component it was made in, its curves and points, hidden, frozen and \
          status: current; stale (shown where the source is now, but stored where it was: editing the sketch or Update References stores it); pending (a placement it \
-         reads has an uncaptured move, which it follows once captured); frozen; lost (with the reason; it keeps its last geometry)",
+         reads has an uncaptured move, which it follows once captured; never a link that keeps its body's frame, which no move changes); frozen; lost (with the reason; it keeps its last geometry)",
     ),
     CommandSpec::new("sketch.update_references", "Update References", crate::checked!("sketch.update_references", update_references))
         .icon("update")
@@ -52,7 +52,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         "sketch?: id|name (default: every sketch with links); capture?: bool (first capture the uncaptured moves of the placements \
          the links read); files?: bool (first update linked designs, one component at a time: a component whose file cannot be read \
          keeps its bodies and is reported unavailable). Reads each link where its source is now, solves and stores the sketch, \
-         rebuilds what follows. Reports each link changed, unchanged, frozen or lost, and the features that failed (ok: false)",
+         rebuilds what follows. A link that keeps the frame of a body of the root or of a part placed once, which moving either part \
+         does not change, takes a new frame from where the parts are now: the way to make a projection follow a part moved on purpose. Reports each link changed, unchanged, frozen or lost, and the features that failed (ok: false)",
     ),
     CommandSpec::new("sketch.freeze_link", "Freeze Link", crate::checked!("sketch.freeze_link", freeze_link))
         .icon("ground")
@@ -432,7 +433,8 @@ fn references(s: &mut Session, p: &Value) -> Result<Value> {
             let shown = evaluated.and_then(|sk| sk.link(&l.id));
             let lost = shown.map_or(l.lost, |x| x.lost);
             let paths = l.placement.iter().flat_map(|p| p.source.iter().chain(&p.author));
-            let pending = paths.clone().any(|o| moves.contains_key(o));
+            // A kept body frame (#22837) is not changed by any move, captured or not.
+            let pending = l.body_placements.is_empty() && paths.clone().any(|o| moves.contains_key(o));
             let stale = evaluated.is_some_and(|sk| moved(&link_spots(stored, &l.id), &link_spots(sk, &l.id)));
             let status = if l.frozen {
                 "frozen"
@@ -539,6 +541,19 @@ fn update_references(s: &mut Session, p: &Value) -> Result<Value> {
         let mut doc = (*s.doc).clone();
         let before = sketch_store::read(&doc, *id)?.clone();
         let mut sk = before.clone();
+        // A kept body frame (#22837) is taken again from where the parts are now.
+        let fresh: Vec<_> = sk
+            .links
+            .iter()
+            .map(|l| {
+                if l.frozen {
+                    l.body_placements.clone()
+                } else {
+                    super::sketch_project::kept_body_frames(s, &doc, *id, &sk, &l.source, l.placement.as_ref())
+                }
+            })
+            .collect();
+        sk.links.iter_mut().zip(fresh).for_each(|(l, pins)| l.body_placements = pins);
         let warnings = super::sketch_project::refresh(s, &doc, *id, &mut sk);
         for l in sk.links.iter().filter(|l| l.kind != LinkKind::Text) {
             let status = if l.frozen {

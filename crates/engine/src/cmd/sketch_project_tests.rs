@@ -188,17 +188,108 @@ fn paste_new_of_an_assembly_after_a_move_maps_its_frames_to_the_copy() {
     run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
     let asm = s.doc.components.iter().find(|c| c.name == "Asm").unwrap().id;
     run(&mut s, "component.paste_new", json!({"component":asm, "translate":[0,-60,0]}));
+    let mut sketches = 0;
     for f in &s.doc.features {
         let solidcraft_doc::FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
-        for pin in sketch.links.iter().flat_map(|l| &l.body_placements) {
-            let parent = |c: u64| s.doc.components.iter().find(|x| x.id == c).map(|x| x.parent);
-            assert_eq!(pin.author, f.component, "a frame is kept for the sketch's own part");
-            assert_eq!(parent(pin.component), parent(pin.author), "and names the Base beside it");
+        let [pin] = sketch.links[0].body_placements.as_slice() else { panic!("one frame each: {:?}", sketch.links[0].body_placements) };
+        let parent = |c: u64| s.doc.components.iter().find(|x| x.id == c).map(|x| x.parent);
+        assert_eq!(pin.author, f.component, "a frame is kept for the sketch's own part");
+        assert_eq!(parent(pin.component), parent(pin.author), "and names the Base beside it");
+        sketches += 1;
+    }
+    assert_eq!(sketches, 2);
+    plates_are_whole(&mut s, 2);
+    // Pasted into another design, the assembly brings Base along and its frame names the copy.
+    let asm_at = s.doc.occurrences.iter().find(|o| o.name == "Asm:1").unwrap().id;
+    let mut other =
+        Session { foreign_copy: crate::ForeignCopy::of(&s, Vec::new(), vec![vec![asm_at]]).ok().map(std::sync::Arc::new), ..Default::default() };
+    run(&mut other, "component.paste_from_design", json!({}));
+    assert_eq!(pins(&other), 1);
+    plates_are_whole(&mut other, 1);
+}
+
+/// Every `Plate…` body is a whole 20 x 20 x 5 plate (`count` of them).
+fn plates_are_whole(s: &mut Session, count: usize) {
+    let names: Vec<String> = s.world_state().unwrap().bodies.iter().filter(|b| b.name.starts_with("Plate")).map(|b| b.name.clone()).collect();
+    assert_eq!(names.len(), count, "{names:?}");
+    for name in names {
+        let volume = run(s, "inspect.measure", json!({"bodies":[name]}))["total"]["volume_mm3"].as_f64().unwrap();
+        assert!((volume - 2000.0).abs() < 1e-6, "{name}: {volume} mm³");
+    }
+}
+
+#[test]
+fn turning_the_part_or_moving_the_source_keeps_the_drawn_plate() {
+    let mut s = plate_on_projected_corner(true);
+    run(&mut s, "occurrence.ground", json!({"occurrence":"Base", "grounded":false}));
+    run(&mut s, "occurrence.move", json!({"occurrence":"Base", "translate":[-4,3,0]}));
+    assert_plate(&mut s, 0.0, "the source moved");
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "axis":[0,0,1], "angle":"90 deg", "origin":[0,0,0]}));
+    let (volume, min, max) = plate(&mut s);
+    assert!((volume - 2000.0).abs() < 1e-6 && (max - min - 20.0).abs() < 1e-6, "turned: {volume} mm³, x {min}..{max}");
+}
+
+#[test]
+fn copies_pastes_and_repairs_take_the_frames_they_should() {
+    // A copy of Part alone keeps its frame for Base outside it, so it is the same plate.
+    let mut s = plate_on_projected_corner(true);
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
+    let part = s.doc.components.iter().find(|c| c.name == "Part").unwrap().id;
+    run(&mut s, "component.paste_new", json!({"component":part, "translate":[0,-60,0]}));
+    assert_eq!(pins(&s), 2);
+    plates_are_whole(&mut s, 2);
+    // Repair Link takes the new reference's frame where the parts stand now.
+    let mut s = plate_on_projected_corner(true);
+    let sketch = s.doc.features.iter().find(|f| f.component != 0 && matches!(f.kind, solidcraft_doc::FeatureKind::Sketch { .. })).unwrap().id;
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
+    run(&mut s, "sketch.edit", json!({"sketch":sketch}));
+    run(&mut s, "sketch.repair_link", json!({"link":"j1", "ref":{"vertex":[20,20,20], "body":"Ref"}}));
+    let pin = s.doc.sketch(sketch).unwrap().links[0].body_placements[0].placement;
+    assert_eq!(pin[3], [-10.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn moving_the_sources_features_to_another_part_keeps_the_plate() {
+    let mut s = plate_on_projected_corner(true);
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
+    let holder = run(&mut s, "component.create", json!({"name":"Holder", "parent":"root", "grounded":false}))["component"].as_u64().unwrap();
+    run(&mut s, "occurrence.move", json!({"occurrence":"Holder", "translate":[7,0,0]}));
+    let ref_box = s.doc.features.iter().find(|f| f.body_names.iter().any(|b| b == "Ref")).unwrap().id;
+    run(&mut s, "component.move_features", json!({"features":[ref_box], "component":holder}));
+    assert_plate(&mut s, 10.0, "Ref's box moved into Holder");
+}
+
+#[test]
+fn an_older_design_saved_after_its_part_moved_keeps_the_shape_its_file_holds() {
+    let mut s = plate_on_projected_corner(false);
+    for f in &mut s.doc_mut().features {
+        if let solidcraft_doc::FeatureKind::Sketch { sketch, .. } = &mut f.kind {
+            sketch.links.iter_mut().for_each(|l| l.body_placements.clear());
         }
     }
-    let copied =
-        s.doc.features.iter().filter(|f| matches!(&f.kind, solidcraft_doc::FeatureKind::Sketch { sketch, .. } if !sketch.links.is_empty())).count();
-    assert_eq!(copied, 2);
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[10,0,0]}));
+    let volume = |s: &mut Session| run(s, "inspect.measure", json!({"bodies":["Plate"]}))["total"]["volume_mm3"].as_f64().unwrap();
+    let saved = volume(&mut s);
+    assert!((saved - 1500.0).abs() < 1e-6, "{saved}");
+    let mut s = Session::new(solidcraft_doc::Document::from_json(&saved_before_body_frames(&s).to_string()).unwrap());
+    assert_eq!(pins(&s), 1);
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[5,0,0]}));
+    assert!((volume(&mut s) - saved).abs() < 1e-6);
+}
+
+#[test]
+fn a_design_with_a_capture_timeline_keeps_no_body_frames() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"corner":[0,0,0], "length":20, "width":20, "height":20, "body_name":"Ref"}));
+    run(&mut s, "component.create", json!({"name":"Part", "grounded":false}));
+    run(&mut s, "component.activate", json!({"component":"root"}));
+    run(&mut s, "occurrence.move", json!({"occurrence":"Part", "translate":[1,0,0], "capture":false}));
+    run(&mut s, "component.capture_position", json!({}));
+    run(&mut s, "component.activate", json!({"component":"Part"}));
+    run(&mut s, "sketch.create", json!({"plane":"XY"}));
+    run(&mut s, "sketch.project", json!({"refs":[{"vertex":[20,20,20], "body":"Ref"}]}));
+    run(&mut s, "sketch.finish", json!({}));
+    assert_eq!(pins(&s), 0);
 }
 
 #[test]
@@ -270,7 +361,8 @@ fn the_3d_dimension_refresh_and_face_members_read_captured_body_frames() {
     let (vals, st, plane, frame) = super::wire_context(&s, sketch, &[]).unwrap();
     let raw = s.model.state_before(sketch);
     let mut refreshed = s.doc.sketch(sketch).unwrap().clone();
-    solidcraft_doc::project::refresh_links_at(&s.design_document(), &vals, &raw, &st, &plane, &mut refreshed, None, Some(&frame)).unwrap();
+    let placed = solidcraft_doc::project::Placed { raw: &raw, component: frame.0, frames: super::keeps_frames(&s.doc, sketch, &refreshed) };
+    solidcraft_doc::project::refresh_sketch_links(&s.design_document(), &vals, placed, &st, &plane, &mut refreshed, None, Some(&frame)).unwrap();
     let state = s.model.state();
     let evaluated = &state.sketch(sketch).unwrap().sketch;
     for link in &evaluated.links {

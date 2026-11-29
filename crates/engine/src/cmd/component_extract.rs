@@ -522,6 +522,16 @@ fn part_design(s: &Session, sc: &Scope, stem: &str, cmd: &str) -> Result<(Sessio
             }
             _ => {}
         }
+        // Kept body frames (#22837) name components as the features do; the extracted part's own
+        // component is its new root, so a sketch there still reads them as drawn.
+        if let FeatureKind::Sketch { sketch, .. } = &mut f.kind {
+            for link in &mut sketch.links {
+                link.body_placements.retain_mut(|pin| {
+                    (pin.component, pin.author) = (to_root(pin.component), to_root(pin.author));
+                    pin.component != pin.author
+                });
+            }
+        }
     }
     // A body moved in from outside is already at the root
     part.features.retain(|f| !matches!(f.kind, FeatureKind::BodyTransfer { from: 0, to: 0, .. }));

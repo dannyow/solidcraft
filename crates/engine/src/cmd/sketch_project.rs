@@ -792,13 +792,14 @@ pub(super) fn link_pieces(
     let plane = framed.as_ref().map_err(Clone::clone).and_then(|framed| sketch_plane(&shown, id, framed).map_err(|e| e.to_string()));
     let placed = solidcraft_doc::project::Placed { raw: &raw, component: doc.feature(id).map(|f| f.component).unwrap_or(0) };
     let anchor = attachment(doc, id);
+    let frame = sketch_frame(s, &shown, id);
     links
         .iter()
         .filter_map(|l| sketch_store::read(doc, id).ok()?.link(l).cloned())
         .map(|link| {
             let pieces = match (&framed, &plane) {
                 (Ok(framed), Ok(plane)) => {
-                    solidcraft_doc::project::face_link_edges(doc, placed, framed, plane, &link, anchor).map_err(|e| e.to_string())
+                    solidcraft_doc::project::face_link_edges(doc, placed, framed, plane, &link, anchor, frame.as_ref()).map_err(|e| e.to_string())
                 }
                 (Err(e), _) | (_, Err(e)) => Err(e.clone()),
             };
@@ -836,6 +837,19 @@ fn add_link_unless_present(
     if let Some(placement) = placement {
         let new = resolve_new_placed(s, doc, id, kind, &src, &placement)?;
         let r = new.resolved;
+        // A root body's frame relative to the sketch's part, kept with the link (#22837).
+        let body_placements = match sketch_frame(s, doc, id) {
+            Some((author, frame)) => solidcraft_doc::project::capture_link_body_placements(
+                doc,
+                &s.model.state_before(id),
+                author,
+                &frame,
+                &r.source,
+                Some(&placement),
+                attachment(doc, id).is_some(),
+            )?,
+            None => Vec::new(),
+        };
         if skip_present && r.wires.is_empty() && sk.link_geometry_present(&r.geom) {
             return Ok(None);
         }
@@ -846,14 +860,15 @@ fn add_link_unless_present(
             l.face_name = new.face_name;
             l.edge_name = new.edge_name;
             l.placement = Some(LinkPlacement { seen: Some(new.seen), ..placement });
+            l.body_placements = body_placements;
         }
         return Ok(Some(link));
     }
     let doc = placed_candidate(s, doc);
     let (vals, _) = doc.param_values();
-    let st = s.model.state_before(id);
+    let raw = s.model.state_before(id);
     // The model as the sketch's component sees it.
-    let st = state_for_sketch(s, &doc, id, &st, &src.bodies())?;
+    let st = state_for_sketch(s, &doc, id, &raw, &src.bodies())?;
     let src = match src {
         LinkSource::Edge { body, at } if body.is_empty() => LinkSource::Edge { body: edge_owner(&st, at)?, at },
         src => src,
@@ -888,6 +903,12 @@ fn add_link_unless_present(
         Some((author, frame)) => solidcraft_doc::project::capture_link_sketch_placements(&doc, author, &frame, &r.source)?,
         None => Vec::new(),
     };
+    let body_placements = match frame {
+        Some((author, frame)) => {
+            solidcraft_doc::project::capture_link_body_placements(&doc, &raw, author, &frame, &r.source, None, attachment(&doc, id).is_some())?
+        }
+        None => Vec::new(),
+    };
     let link = sk.add_link_with_wires(kind, r.source, &r.geom, &r.wires)?;
     // A face's curves keep the names of the edges they stand for, which find them again when
     // the face is read in another order (#18711).
@@ -900,6 +921,7 @@ fn add_link_unless_present(
         l.edge_name = edge_name;
         l.vertex_name = vertex_name;
         l.sketch_placements = sketch_placements;
+        l.body_placements = body_placements;
     }
     Ok(Some(link))
 }

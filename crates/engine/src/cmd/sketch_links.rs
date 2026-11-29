@@ -642,6 +642,8 @@ fn repair_link(s: &mut Session, p: &Value) -> Result<Value> {
         l.placement = new.placement;
         // The new source's captured sketch frames (#17980), none when it is not another sketch.
         l.sketch_placements = new.sketch_placements;
+        // And its kept body frame (#22837), none when it reads live.
+        l.body_placements = new.body_placements;
         // The new source is a link of its own, not the attachment face's border.
         l.auto_face = new.auto_face;
         l.lost = false;

@@ -198,6 +198,17 @@ impl LinkSource {
         }
     }
 
+    /// The body whose placement a link keeps (`Link::body_placements`, #22837): that of an edge,
+    /// face, vertex or whole body. Other sources read their bodies where they are now.
+    pub fn pinnable_body(&self) -> Option<&str> {
+        match self {
+            LinkSource::Edge { body, .. } | LinkSource::Face { body, .. } | LinkSource::Body { body } | LinkSource::Vertex { body, .. } => {
+                Some(body.as_str())
+            }
+            _ => None,
+        }
+    }
+
     /// The bodies this source reads geometry from (an intersection reads two).
     pub fn bodies(&self) -> Vec<&str> {
         match self {
@@ -264,6 +275,18 @@ pub struct SketchPlacement {
     pub placement: [[f64; 4]; 4],
 }
 
+/// The frame of a source body's component relative to the sketch's component (`author`) when
+/// the link was made, or when a design saved before such frames opened (#22837). It is read only
+/// while the sketch is still in `author` and the body still in `component`; otherwise the body is
+/// read where it is now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyPlacement {
+    pub component: u64,
+    pub author: u64,
+    pub placement: [[f64; 4]; 4],
+}
+
 /// One link and its state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Link {
@@ -273,6 +296,10 @@ pub struct Link {
     pub source: LinkSource,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sketch_placements: Vec<SketchPlacement>,
+    /// Source body frames ([`BodyPlacement`]) for an edge, face, vertex or body of the root or
+    /// of a part placed once, in a part's sketch that is not on a face. Empty: read live.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_placements: Vec<BodyPlacement>,
     /// Persistent model face identity, resolved by the document before geometry refresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_name: Option<String>,
@@ -381,6 +408,7 @@ impl Link {
             kind,
             source,
             sketch_placements: Vec::new(),
+            body_placements: Vec::new(),
             face_name: None,
             edge_name: None,
             vertex_name: None,

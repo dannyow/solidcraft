@@ -338,7 +338,7 @@ placement it was picked on: an edge of the second copy of a part (`A:2`) follows
 it is moved or turned, and moving `A:1` changes nothing. The projection is worked out in the
 placement of the sketch's own component it was made in (the active one when the sketch's
 component is active), so moving the sketch's component moves it the other way, moving both
-together leaves it as it is, and a sketch made in a second copy of its component (`B:2`)
+together leaves it as it is (except for the root's bodies and parts placed once, below), and a sketch made in a second copy of its component (`B:2`)
 keeps that view when the design is saved and opened again. Scripts give the placement as an
 occurrence path: `sketch.project {refs: [{edge: [x,y,z], body: "Plate", path: [occurrence
 ids]}]}` (the browser's instance names, such as `Plate (A:2)`, work too). With `strict_occurrence_references: true`, a sketch cannot project another copy of its own
@@ -355,8 +355,12 @@ once: the projection keeps the place it had relative to the sketch's component w
 made, so joint motion carries the two parts together. A sketch of a component placed more than
 once is read from the placement its `path` names, as body geometry is.
 
-Body geometry from a part placed only once keeps following uncaptured moves while its
-projection is refreshed, as before. Projections from repeated placements follow captured
+An edge, face, vertex or whole body of the root or of a part placed once is kept the same way
+in a part's sketch that is not on a face: the projection keeps the place it had relative to the
+sketch's part when it was made, so moving either part, by hand or by a joint, moves the sketch
+with its part and does not reshape it. The body's own shape is still followed. A design saved
+before this keeps the places its file holds. A sketch moved to another part or to the root reads
+such bodies where they are now. Projections from repeated placements follow captured
 positions: a move kept pending (`occurrence.move` with `capture: false`) is not followed until
 it is captured. With **Projection display and picking** enabled, each projection is listed
 under its sketch in the browser and history, with the placement it reads and its state (lost,

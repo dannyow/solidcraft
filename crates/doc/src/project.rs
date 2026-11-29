@@ -76,6 +76,60 @@ pub fn capture_link_sketch_placements(
     Ok(placements)
 }
 
+/// The frame a new link keeps of the body it reads (#22837): for an edge, face, vertex or body of
+/// the root or of another part, in a sketch of part `author` placed at `frame` and not on a face,
+/// that body's component frame relative to the sketch's. `raw` is the model before the sketch,
+/// which says whose the body is. A link to one copy of a part placed more than once (a
+/// `placement` with a source path) keeps none and follows that copy.
+pub fn capture_link_body_placements(
+    doc: &Document,
+    raw: &ModelState,
+    author: u64,
+    frame: &crate::Mat,
+    source: &LinkSource,
+    placement: Option<&LinkPlacement>,
+    on_face: bool,
+) -> Result<Vec<solidcraft_sketch::BodyPlacement>> {
+    let Some(name) = source.pinnable_body().filter(|_| author != 0 && !on_face) else { return Ok(Vec::new()) };
+    let (component, placement) = match placement {
+        // A root body, read through the root's (empty) path.
+        Some(placement) if placement.source.is_empty() => (0, placement_relative(doc, author, placement, 0, None)?),
+        Some(_) => return Ok(Vec::new()),
+        None => {
+            let Some(component) = raw.body(name).map(|body| doc.model_body_component(body)).filter(|c| *c != author) else {
+                return Ok(Vec::new());
+            };
+            let inverse = crate::mat_inverse(frame).ok_or_else(|| DocError::Invalid("projection author frame is invalid".into()))?;
+            (component, crate::mat_mul(&inverse, &doc.component_transform(component)))
+        }
+    };
+    if !crate::is_placement(&placement) {
+        return Err(DocError::Invalid("captured body projection placement is invalid".into()));
+    }
+    Ok(vec![solidcraft_sketch::BodyPlacement { component, author, placement }])
+}
+
+pub(crate) fn validate_link_body_placements(link: &Link) -> Result<()> {
+    let invalid = || DocError::Invalid("invalid captured body projection placement".into());
+    if link.body_placements.len() > MAX_SKETCH_PLACEMENTS {
+        return Err(invalid());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for pin in &link.body_placements {
+        if !seen.insert((pin.component, pin.author)) || pin.component == pin.author || !crate::is_placement(&pin.placement) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+/// The frame `pins` keep for a body of `component` read by a sketch of part `author`
+/// ([`solidcraft_sketch::BodyPlacement`]): only while the sketch is still in the part it was
+/// captured for and the body in the component it was captured in.
+fn body_pin(pins: &[solidcraft_sketch::BodyPlacement], author: u64, component: u64) -> Option<&crate::Mat> {
+    pins.iter().find(|pin| pin.author == author && pin.component == component && author != 0).map(|pin| &pin.placement)
+}
+
 /// A copy or feature move can make a formerly local reference foreign. Capture only the new
 /// relationships after reframing existing captures; a saved context is never replaced here.
 pub fn capture_missing_sketch_references(doc: &mut Document, id: u64, frame: Option<crate::Mat>) -> Result<()> {
@@ -162,13 +216,28 @@ pub fn reframe_link_sketch_placements(sketch: &mut Sketch, author: &crate::Mat, 
 /// not change one another.
 fn state_for_link<'a>(
     doc: &Document,
+    raw: Option<&ModelState>,
     st: &'a ModelState,
     link: &Link,
     frame: Option<&(u64, crate::Mat)>,
 ) -> Result<std::borrow::Cow<'a, ModelState>> {
     use std::borrow::Cow;
     validate_link_sketch_placements(link)?;
+    validate_link_body_placements(link)?;
     let mut result = Cow::Borrowed(st);
+    // A body frame kept with the link (#22837) places the body where it was relative to the
+    // sketch's part; its own geometry stays live. Read from `raw` (the model before the sketch in
+    // each component's own frame): None where body frames are not read (a sketch on a face).
+    if let (Some(raw), Some((author, _)), Some(name)) = (raw, frame, link.source.pinnable_body())
+        && let Some(body) = raw.body(name)
+        && let Some(pin) = body_pin(&link.body_placements, *author, doc.model_body_component(body))
+    {
+        let placement = doc.model_body_offset(body).map_or(*pin, |offset| crate::mat_mul(pin, offset));
+        let moved = raw.body_in_frame(body, &placement)?;
+        if let Some(slot) = result.to_mut().bodies.iter_mut().find(|b| b.name == body.name) {
+            *slot = moved;
+        }
+    }
     if link.sketch_placements.is_empty() {
         return Ok(result);
     }
@@ -2013,7 +2082,7 @@ pub fn refresh_face_anchor_links(
     sk: &mut Sketch,
     anchor: &crate::FaceAnchor,
 ) -> Result<Vec<String>> {
-    refresh_links_in(doc, vals, st, plane, sk, Some(anchor), LostNames::Fail, None)
+    refresh_links_in(doc, vals, st, st, plane, sk, Some(anchor), LostNames::Fail, None)
 }
 
 /// What a link kept by the name of a face or edge does when the name finds nothing any more.
@@ -2028,17 +2097,20 @@ pub(crate) enum LostNames {
 }
 
 /// [`refresh_links`] (or [`refresh_face_anchor_links`] with `anchor`) for a sketch evaluated in
-/// `frame`, as [`resolve_at`] takes it.
+/// `frame`, as [`resolve_at`] takes it: `st` the model as the sketch's frame sees it, `raw` the
+/// model before the sketch in each component's own frame, which kept body frames are read from.
+#[allow(clippy::too_many_arguments)]
 pub fn refresh_links_at(
     doc: &Document,
     vals: &BTreeMap<String, Value>,
+    raw: &ModelState,
     st: &ModelState,
     plane: &Plane,
     sk: &mut Sketch,
     anchor: Option<&crate::FaceAnchor>,
     frame: Option<&(u64, crate::Mat)>,
 ) -> Result<Vec<String>> {
-    refresh_links_in(doc, vals, st, plane, sk, anchor, LostNames::Fail, frame)
+    refresh_links_in(doc, vals, raw, st, plane, sk, anchor, LostNames::Fail, frame)
 }
 
 /// [`refresh_sketch_links_with`] for a caller that has only the model before the sketch: a link
@@ -2047,6 +2119,7 @@ pub fn refresh_links_at(
 fn refresh_links_in(
     doc: &Document,
     vals: &BTreeMap<String, Value>,
+    raw: &ModelState,
     st: &ModelState,
     plane: &Plane,
     sk: &mut Sketch,
@@ -2054,7 +2127,7 @@ fn refresh_links_in(
     lost_names: LostNames,
     frame: Option<&(u64, crate::Mat)>,
 ) -> Result<Vec<String>> {
-    let placed = Placed { raw: st, component: frame.map_or(0, |(component, _)| *component) };
+    let placed = Placed { raw, component: frame.map_or(0, |(component, _)| *component) };
     refresh_sketch_links_with(doc, vals, placed, st, plane, sk, anchor, lost_names, frame)
 }
 
@@ -2133,7 +2206,7 @@ fn merge_family_lines(geom: Vec<LinkGeom>) -> Result<Vec<LinkGeom>> {
 /// that no longer finds exactly that face or edge is not lost: the sketch fails, naming every such
 /// link ([`DocError::LostProjections`]).
 pub fn refresh_links(doc: &Document, vals: &BTreeMap<String, Value>, st: &ModelState, plane: &Plane, sk: &mut Sketch) -> Result<Vec<String>> {
-    refresh_links_in(doc, vals, st, plane, sk, None, LostNames::Fail, None)
+    refresh_links_in(doc, vals, st, st, plane, sk, None, LostNames::Fail, None)
 }
 
 /// Lay every text that runs along a curve of its sketch along that curve as the solve left it.
@@ -2246,6 +2319,20 @@ pub fn placed_source(
     edge_name: Option<&str>,
     placement: &LinkPlacement,
 ) -> Result<(LinkSource, Mat)> {
+    placed_source_pinned(doc, placed, source, edge_name, placement, &[])
+}
+
+/// [`placed_source`] read through the body frame kept with the link (`pins`, #22837) when it
+/// has one for the source's component and the sketch's: the placements are still resolved, so
+/// a missing one is lost as before, but moving either part no longer reshapes the link.
+pub fn placed_source_pinned(
+    doc: &Document,
+    placed: Placed,
+    source: &LinkSource,
+    edge_name: Option<&str>,
+    placement: &LinkPlacement,
+    pins: &[solidcraft_sketch::BodyPlacement],
+) -> Result<(LinkSource, Mat)> {
     placement.validate()?;
     let mut source = source.clone();
     let (component, offset) = match &mut source {
@@ -2287,7 +2374,16 @@ pub fn placed_source(
         other => return Err(DocError::Invalid(format!("not supported yet: the {} from another component's placement", other.describe()))),
     };
     let relative = placement_relative(doc, placed.component, placement, component, offset.as_ref())?;
-    Ok((source, relative))
+    match body_pin(pins, placed.component, component).filter(|_| source.pinnable_body().is_some()) {
+        Some(pin) => {
+            let pinned = offset.map_or(*pin, |offset| crate::mat_mul(pin, &offset));
+            if !is_rigid(&pinned) {
+                return Err(DocError::Invalid("the captured placement between the source and the sketch is not rigid".into()));
+            }
+            Ok((source, pinned))
+        }
+        None => Ok((source, relative)),
+    }
 }
 
 /// `plane` (in the sketch's component frame) seen from the source's frame, given the transform
@@ -2416,17 +2512,21 @@ pub fn face_link_edges(
     plane: &Plane,
     link: &solidcraft_sketch::Link,
     anchor: Option<&crate::FaceAnchor>,
+    frame: Option<&(u64, crate::Mat)>,
 ) -> Result<Vec<EdgePieces>> {
     if link.kind == LinkKind::Intersect || !matches!(link.source, LinkSource::Face { .. }) {
         return Err(DocError::Invalid("only a projected face is made of source edges".into()));
     }
+    // Read as the refresh reads it, kept body frames included (#22837).
+    let pins: &[solidcraft_sketch::BodyPlacement] = if anchor.is_none() { &link.body_placements } else { &[] };
     let (st, plane, source) = match &link.placement {
-        None => (st, *plane, link.source.clone()),
+        None => (state_for_link(doc, anchor.is_none().then_some(placed.raw), st, link, frame)?, *plane, link.source.clone()),
         Some(placement) => {
-            let (source, relative) = placed_source(doc, placed, &link.source, None, placement)?;
-            (placed.raw, plane_in_source(&relative, plane)?, source)
+            let (source, relative) = placed_source_pinned(doc, placed, &link.source, None, placement, pins)?;
+            (std::borrow::Cow::Borrowed(placed.raw), plane_in_source(&relative, plane)?, source)
         }
     };
+    let st = st.as_ref();
     let LinkSource::Face { body, at } = &source else { return Err(DocError::Invalid("not a face".into())) };
     // An attached sketch's own face follows the attachment ([`Document::anchored_body`]).
     let target = match anchor.filter(|_| link.auto_face) {
@@ -2512,9 +2612,11 @@ pub(crate) fn refresh_sketch_links_with(
         // A link carrying the source-sketch frames captured when it was made (#17980) is read as
         // those frames say: the sketch stays where it was relative to the author through
         // assembly motion. Otherwise a link with a placement reads its source at that placement.
+        // A body frame kept with the link (#22837) is read only in a sketch that is not on a face.
+        let pins: &[solidcraft_sketch::BodyPlacement] = if anchor.is_none() { &l.body_placements } else { &[] };
         let (framed, plane, relative, mut source) = match l.placement.as_ref().filter(|_| l.sketch_placements.is_empty()) {
-            None => (state_for_link(doc, st, l, frame)?, *sketch_plane, None, l.source.clone()),
-            Some(placement) => match placed_source(doc, placed, &l.source, l.edge_name.as_deref(), placement)
+            None => (state_for_link(doc, anchor.is_none().then_some(placed.raw), st, l, frame)?, *sketch_plane, None, l.source.clone()),
+            Some(placement) => match placed_source_pinned(doc, placed, &l.source, l.edge_name.as_deref(), placement, pins)
                 .and_then(|(source, relative)| Ok((plane_in_source(&relative, sketch_plane)?, relative, source)))
             {
                 Ok((plane, relative, source)) => (std::borrow::Cow::Borrowed(placed.raw), plane, Some(relative), source),

@@ -634,6 +634,22 @@ fn build_to(
             same_document: !origin.other_design,
         };
         f.remap_clone(&features, &names, &bodies, &parameters, Some(&placements))?;
+        if let FeatureKind::Sketch { sketch, .. } = &mut f.kind {
+            // Kept body frames name parts (#22837): the copy's own for a part copied with the
+            // sketch, the same part for one outside the copy, none for another design's part.
+            for link in &mut sketch.links {
+                link.body_placements.retain_mut(|pin| {
+                    let component = match components.get(&pin.component) {
+                        Some(copy) => *copy,
+                        None if origin.other_design => return false,
+                        None => pin.component,
+                    };
+                    let Some(author) = components.get(&pin.author) else { return false };
+                    (pin.component, pin.author) = (component, *author);
+                    true
+                });
+            }
+        }
         if f.profile_frame.is_some()
             && let Some(old_sketch) = old.kind.constructor_profile_sketch()
             && features.contains_key(&old_sketch)

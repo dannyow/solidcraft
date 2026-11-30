@@ -2169,8 +2169,8 @@ pub struct DragResult {
     /// What the call gave as `continuous`.
     pub continuous: bool,
     /// The Capture Position feature that holds the move: the `step` given when it could take it
-    /// (just before the marker, moving exactly these placements), otherwise a new one. None when
-    /// the drag moved nothing.
+    /// (just before the marker, moving exactly these placements, written as plain numbers),
+    /// otherwise a new one. None when the drag moved nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature: Option<u64>,
     /// In the warn parameter-check mode: what the call's parameters got wrong.

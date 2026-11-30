@@ -158,19 +158,33 @@ fn a_canvas_drag_records_one_capture_step_per_gesture() {
     assert_eq!(steps(&h), 0, "Escape leaves no step");
 }
 
-/// An exploded view is only shown: a drag on a part in it starts nothing, so the part stays where
-/// the view shows it and the timeline gets no step.
+/// An exploded view is only shown: a drag on a part shown in it takes the press and moves nothing,
+/// with no box selection or Press Pull, and the timeline gets no step. Once the view is no longer
+/// shown (undo), the part drags again.
 #[test]
 fn a_drag_in_an_exploded_view_starts_nothing() {
     let (mut h, _, free) = two_parts();
+    let steps = |h: &Harness| {
+        h.app.session.doc.features.iter().filter(|f| matches!(f.kind, solidcraft_engine::doc::FeatureKind::CapturePosition { .. })).count()
+    };
     run(&mut h, "explode.create", json!({"name": "Apart", "moves": [{"occurrence": free, "translate": [0, 30, 0]}]}));
     run(&mut h, "explode.show", json!({"view": "Apart"}));
     h.frames(3);
     let (a, b) = (screen(&mut h, Vec3::new(25.0, 35.0, 10.0)), screen(&mut h, Vec3::new(25.0, 55.0, 10.0)));
     press_and_move(&mut h, a, b, Default::default());
+    assert!(crate::occurrence_drag::active(&h.app), "the press on the shown part is taken");
+    assert!(h.app.viewport.boxsel.is_none() && !crate::drag_extrude::started(&h.app), "nothing else starts");
     release(&mut h, b);
     assert!(origin(&h, &[free]).dist(Vec3::new(0.0, 30.0, 0.0)) < 1e-9, "{:?}", origin(&h, &[free]));
-    assert!(!h.app.session.doc.features.iter().any(|f| matches!(f.kind, solidcraft_engine::doc::FeatureKind::CapturePosition { .. })));
+    assert_eq!(steps(&h), 0);
+    run(&mut h, "edit.undo", json!({}));
+    h.frames(3);
+    assert!(!h.app.session.exploded.is_empty(), "the view's moves outlive it");
+    let (a, b) = (screen(&mut h, Vec3::new(25.0, 5.0, 10.0)), screen(&mut h, Vec3::new(25.0, 15.0, 10.0)));
+    press_and_move(&mut h, a, b, Default::default());
+    release(&mut h, b);
+    assert!(origin(&h, &[free]).dist(Vec3::new(0.0, 10.0, 0.0)) < 0.5, "{:?}", origin(&h, &[free]));
+    assert_eq!(steps(&h), 1);
 }
 
 /// With the design active, a drag on a part inside an assembly moves that assembly's placement;

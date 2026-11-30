@@ -37,6 +37,8 @@ pub struct Drag {
     step: Option<Arc<Document>>,
     /// The Capture Position step this drag's frames add to (the last frame's reply `feature`).
     feature: Option<u64>,
+    /// The part is shown in an exploded view: the press is held until release and nothing moves.
+    shown_apart: bool,
 }
 
 /// The placement a drag on `body` moves: the one on its path just inside the active placement.
@@ -78,21 +80,28 @@ pub(crate) fn grabbed_face(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<(Stri
     faces(crate::viewport::pick_all(app, proj, p)).find(|(body, _)| crate::selection::holds_body(s, body)).or(Some(front))
 }
 
-/// Begin a drag on the part under `p` when nothing holds it in place. True when one began.
+/// Begin a drag on the part under `p` when nothing holds it in place. True when the press is
+/// taken: a drag began, or the part is shown in an exploded view and nothing else may start.
 pub fn start(app: &mut SolveApp, proj: &Proj, p: Pos2) -> bool {
     let Some((body, at)) = grabbed_face(app, proj, p) else { return false };
     let Some(path) = placement_of(app, &body) else { return false };
     let s = &app.session;
+    let Ok(group) = s.drag_group(&path) else { return false };
     // An exploded view is only shown: a drag would take the design's placements under a pointer on
     // the shown ones (the Forms combine preview refuses it too). Turn the view off to drag.
-    if s.drag_group(&path).is_err() || !s.exploded.is_empty() {
-        return false;
+    let apart = |id: &u64| s.exploded.get(id).is_some_and(|m| s.pending_moves.get(id) == Some(m));
+    if group.iter().flatten().any(apart) {
+        let normal = proj.ray(p).1;
+        let held = Drag { path, local: at, origin: at, normal, checkpoint: None, step: None, feature: None, shown_apart: true };
+        app.viewport.occurrence_drag = Some(held);
+        return true;
     }
     let Some(local) = s.occurrence_placement(&path).ok().and_then(|x| mat_inverse(&x.world)).map(|inv| apply_point(&inv, at)) else {
         return false;
     };
     let checkpoint = app.session.execute("edit.checkpoint", &json!({})).ok().and_then(|r| r["checkpoint"].as_u64());
-    app.viewport.occurrence_drag = Some(Drag { path, local, origin: at, normal: proj.ray(p).1, checkpoint, step: None, feature: None });
+    app.viewport.occurrence_drag =
+        Some(Drag { path, local, origin: at, normal: proj.ray(p).1, checkpoint, step: None, feature: None, shown_apart: false });
     true
 }
 
@@ -102,7 +111,7 @@ pub fn active(app: &SolveApp) -> bool {
 
 /// Bring the grabbed point to the pointer at `p`.
 pub fn to(app: &mut SolveApp, proj: &Proj, p: Pos2) {
-    let Some(d) = app.viewport.occurrence_drag.clone() else { return };
+    let Some(d) = app.viewport.occurrence_drag.clone().filter(|d| !d.shown_apart) else { return };
     // Something else took the drag's undo step (undo pressed mid-drag): the drag ends there.
     if let Some(doc) = &d.step
         && !app.session.undo.last().is_some_and(|step| Arc::ptr_eq(&step.doc, doc))

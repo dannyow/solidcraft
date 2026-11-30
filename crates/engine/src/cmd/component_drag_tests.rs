@@ -267,7 +267,7 @@ fn a_drag_records_one_step_that_keeps_earlier_sketches_and_a_second_drag_adds_to
 /// A drag adds to the step it is given (`step`, the `feature` an earlier drag answered) and to no
 /// other: a read-only command between two drags changes nothing; a drag without it, or given a
 /// step that is not just before the marker or that moves another part, gets a new step. A step
-/// undo took away and redo put back is just before the marker again and takes the drag.
+/// undo put back as it was, or redo put back, is just before the marker again and takes the drag.
 #[test]
 fn a_drag_adds_only_to_the_step_it_is_given() {
     let (mut s, part) = plate_beside_box(false);
@@ -279,6 +279,10 @@ fn a_drag_adds_only_to_the_step_it_is_given() {
     let first = drag(&mut s, part, 10.0, None);
     run(&mut s, "document.revision", json!({}));
     run(&mut s, "assembly.bom", json!({}));
+    assert_eq!(drag(&mut s, part, 5.0, first), first);
+    assert_eq!(steps(&s), vec![vec![(part, mm(15.0))]]);
+    // Undo puts the step back as it was before that drag, still just before the marker.
+    run(&mut s, "edit.undo", json!({}));
     assert_eq!(drag(&mut s, part, 5.0, first), first);
     assert_eq!(steps(&s), vec![vec![(part, mm(15.0))]]);
     let second = drag(&mut s, part, 1.0, None);

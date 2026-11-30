@@ -85,7 +85,8 @@ with Shift, Ctrl (Cmd) or Alt held draws a selection box instead. A drag over a 
 grabs that part, even where another part is in front of it: select a copy's row in the Browser
 to drag it off a grounded copy placed on top of it. The drag is kept as a Capture Position
 step at the timeline marker, so features made before it keep the placements they were made in;
-each drag in the canvas is one step. Other uncaptured
+each drag in the canvas is one step. A free part shown in an exploded view doesn't drag; turn the
+view off first. Other uncaptured
 moves stay pending. Scripts and agents do the same with `occurrence.drag {occurrence or path, at, point}`,
 which moves the placement by `point - at` in world coordinates and answers the placements it
 `moved`.

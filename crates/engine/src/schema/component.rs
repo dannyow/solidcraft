@@ -2093,8 +2093,8 @@ pub struct MoveResult {
     pub param_warnings: Vec<String>,
 }
 
-/// Drag a placement by `point - at`, in world coordinates, and capture its position: the grabbed
-/// point `at` goes to `point`. Any chain of joints it is in that is joined to nothing grounded
+/// Drag a placement by `point - at`, in world coordinates, and keep the move as a Capture Position
+/// step at the marker (the reply's `feature`): the grabbed point `at` goes to `point`. Any chain of joints it is in that is joined to nothing grounded
 /// moves with it; other pending moves stay pending; shared definitions move in all their
 /// placements. Grounded parts and parts that joints hold to something fixed are refused
 /// (`joint.reach` moves those).

@@ -1072,6 +1072,9 @@ pub struct Session {
     pub pending_moves: std::collections::BTreeMap<u64, solidcraft_doc::Mat>,
     /// Chronological expression-preserving move records matching `pending_moves`.
     pub(crate) pending_move_records: Vec<PendingMoveRecord>,
+    /// The Capture Position step the last `occurrence.drag` wrote and its moves as written: the
+    /// next drag adds to it. Any other command clears it ([`Session::execute`]); runtime only.
+    pub(crate) drag_step: Option<(u64, Vec<solidcraft_doc::CapturedOccurrenceMove>)>,
     /// Pre-drive/reach baselines for non-rigid joints before any `CapturePosition` takes ownership.
     pub(crate) pending_joint_bases: std::collections::BTreeMap<u64, (Vec<f64>, Vec<Option<String>>)>,
     /// Last synced `CapturePosition` resolved state (`Model::resolved_occurrences/joints`), runtime only.
@@ -1683,6 +1686,7 @@ impl Session {
             active_occurrence_path: None,
             pending_moves: Default::default(),
             pending_move_records: Vec::new(),
+            drag_step: None,
             pending_joint_bases: Default::default(),
             last_capture_state: None,
             exploded: Default::default(),
@@ -3551,6 +3555,11 @@ impl Session {
     /// gesture's end (`sketch.drag_end`, or whatever runs next after an abandoned gesture) brings
     /// the model up to date before anything reads it.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        // Only a drag adds to the step the last drag wrote: any other command (undo, redo, a
+        // marker move, opening a design, Escape's checkpoint) ends the run of drags.
+        if id != "occurrence.drag" {
+            self.drag_step = None;
+        }
         if let Some(call) = plugin::resolve_call(self, id, params)? {
             return self.execute("plugin.run", &call);
         }
@@ -4277,6 +4286,7 @@ impl Session {
             active_occurrence_path: self.active_occurrence_path.clone(),
             pending_moves: self.pending_moves.clone(),
             pending_move_records: self.pending_move_records.clone(),
+            drag_step: self.drag_step.clone(),
             pending_joint_bases: self.pending_joint_bases.clone(),
             last_capture_state: self.last_capture_state.clone(),
             exploded: self.exploded.clone(),

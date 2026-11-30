@@ -339,7 +339,7 @@ it is moved or turned, and moving `A:1` changes nothing. The projection is worke
 placement of the sketch's own component it was made in (the active one when the sketch's
 component is active), so moving the sketch's component moves it the other way, moving both
 together leaves it as it is, and a sketch made in a second copy of its component (`B:2`)
-keeps that view when the design is saved and opened again. Dragging a part in the canvas is
+keeps that view when the design is saved and opened again. Dragging a free part (or a chain of parts joined to nothing fixed) in the canvas is
 different: like Move/Copy with Capture All Positions, it adds a Capture Position step to the
 timeline, so sketches made before the drag keep the shape they were drawn in, whichever of the
 two parts is dragged. Scripts give the placement as an

@@ -126,20 +126,20 @@ fn escape_cancels_a_drag() {
 }
 
 /// #22837: a canvas drag records one Capture Position step for the whole gesture, not one per
-/// frame; a second gesture on the same part adds to it; undo takes each gesture back and Escape
-/// leaves no step.
+/// frame; a second gesture gets its own step; undo takes each gesture back and Escape leaves no
+/// step.
 #[test]
-fn a_canvas_drag_records_one_capture_step_per_run_of_gestures() {
+fn a_canvas_drag_records_one_capture_step_per_gesture() {
     let (mut h, _, free) = two_parts();
     let steps = |h: &Harness| {
         h.app.session.doc.features.iter().filter(|f| matches!(f.kind, solidcraft_engine::doc::FeatureKind::CapturePosition { .. })).count()
     };
     let (a, b, c) = (Vec3::new(25.0, 5.0, 10.0), Vec3::new(25.0, 35.0, 10.0), Vec3::new(45.0, 35.0, 10.0));
-    for (from, to) in [(a, b), (b, c)] {
+    for (n, (from, to)) in [(a, b), (b, c)].into_iter().enumerate() {
         let (p, q) = (screen(&mut h, from), screen(&mut h, to));
         press_and_move(&mut h, p, q, Default::default());
         release(&mut h, q);
-        assert_eq!(steps(&h), 1, "after the drag to {to:?}");
+        assert_eq!(steps(&h), n + 1, "after the drag to {to:?}");
     }
     assert!(origin(&h, &[free]).dist(Vec3::new(20.0, 30.0, 0.0)) < 0.5, "{:?}", origin(&h, &[free]));
     run(&mut h, "edit.undo", json!({}));

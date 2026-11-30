@@ -300,23 +300,36 @@ fn assert_same_surface(x: &solidcraft_geom::Mesh, y: &solidcraft_geom::Mesh, nam
     assert!(a.min.dist(b.min) < 0.05 && a.max.dist(b.max) < 0.05, "{name}: {a:?} against {b:?}");
 }
 
-/// Dragging a part with a mirrored copy moved the copy too, and every frame meshed the copy from
-/// nothing: a design with a few dozen curved mirrored bodies dragged at a frame or two a second.
+/// Dragging a part with mirrored copies evaluated the copies again each frame, and every frame
+/// meshed them from nothing: a design with a few dozen curved mirrored bodies dragged at a frame
+/// or two a second. The copies belong to the part, so a drag puts them where Move/Copy with
+/// Capture All Positions does (#24508).
 #[test]
 fn dragging_a_mirrored_part_meshes_its_copies_once() {
+    let mirrored = |s: &mut Session| {
+        let (occurrence, bodies) = curved_part(s);
+        let first = run(s, "solid.mirror", json!({"bodies": bodies, "plane": "XZ"}));
+        // Mirrored again, as four carriages from one are: the source of these copies moves as well.
+        run(s, "solid.mirror", json!({"bodies": first["created_bodies"], "plane": "YZ"}));
+        occurrence
+    };
     let mut s = Session::default();
-    let (occurrence, bodies) = curved_part(&mut s);
-    let first = run(&mut s, "solid.mirror", json!({"bodies": bodies, "plane": "XZ"}));
-    // Mirrored again, as four carriages from one are: the source of these copies moves as well.
-    run(&mut s, "solid.mirror", json!({"bodies": first["created_bodies"], "plane": "YZ"}));
+    let occurrence = mirrored(&mut s);
     drawn(&s);
     for k in 1..=4 {
         let at = f64::from(k) * 3.5;
         run(&mut s, "occurrence.drag", json!({"occurrence": occurrence, "at": [0, 0, 0], "point": [1, at, 2], "continuous": true}));
-        assert!(s.model.last_recomputed > 0, "the copies follow the part");
+        assert!(s.model.last_recomputed > 0, "frame {k}: the copies are evaluated again");
         assert_eq!(drawn(&s), 0.0, "frame {k}: the copies are drawn from triangles already made");
     }
     assert_as_evaluated_afresh(&s);
+    let mut dialog = Session::default();
+    let moved = mirrored(&mut dialog);
+    run(&mut dialog, "occurrence.move", json!({"occurrence": moved, "translate": [4, 35, 8], "capture": false}));
+    run(&mut dialog, "component.capture_position", json!({}));
+    for body in &s.world_state().unwrap().bodies {
+        assert_box(world_box(&s, &body.name), world_box(&dialog, &body.name));
+    }
     run(&mut s, "edit.undo", json!({}));
     assert_as_evaluated_afresh(&s);
 }

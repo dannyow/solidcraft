@@ -2162,6 +2162,11 @@ pub struct DragResult {
     pub translate: [f64; 3],
     /// What the call gave as `continuous`.
     pub continuous: bool,
+    /// The Capture Position feature that holds the move: a new one, or the step just before the
+    /// marker when it moves the same placements by plain translations (the drag is added to it).
+    /// None when the drag moved nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature: Option<u64>,
     /// In the warn parameter-check mode: what the call's parameters got wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,

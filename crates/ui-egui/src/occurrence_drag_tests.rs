@@ -125,6 +125,38 @@ fn escape_cancels_a_drag() {
     assert_eq!(h.app.session.undo.len(), undo);
 }
 
+/// #22837: a canvas drag records one Capture Position step for the whole gesture, not one per
+/// frame; a second gesture on the same part adds to it; undo takes each gesture back and Escape
+/// leaves no step.
+#[test]
+fn a_canvas_drag_records_one_capture_step_per_run_of_gestures() {
+    let (mut h, _, free) = two_parts();
+    let steps = |h: &Harness| {
+        h.app.session.doc.features.iter().filter(|f| matches!(f.kind, solidcraft_engine::doc::FeatureKind::CapturePosition { .. })).count()
+    };
+    let (a, b, c) = (Vec3::new(25.0, 5.0, 10.0), Vec3::new(25.0, 35.0, 10.0), Vec3::new(45.0, 35.0, 10.0));
+    for (from, to) in [(a, b), (b, c)] {
+        let (p, q) = (screen(&mut h, from), screen(&mut h, to));
+        press_and_move(&mut h, p, q, Default::default());
+        release(&mut h, q);
+        assert_eq!(steps(&h), 1, "after the drag to {to:?}");
+    }
+    assert!(origin(&h, &[free]).dist(Vec3::new(20.0, 30.0, 0.0)) < 0.5, "{:?}", origin(&h, &[free]));
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(steps(&h), 1);
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(steps(&h), 0);
+    let (p, q) = (screen(&mut h, a), screen(&mut h, b));
+    press_and_move(&mut h, p, q, Default::default());
+    assert_eq!(steps(&h), 1, "the step is there while dragging");
+    for pressed in [true, false] {
+        h.app.synthetic.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
+    }
+    play(&mut h);
+    release(&mut h, q);
+    assert_eq!(steps(&h), 0, "Escape leaves no step");
+}
+
 /// With the design active, a drag on a part inside an assembly moves that assembly's placement;
 /// with the assembly active, the part inside it.
 #[test]

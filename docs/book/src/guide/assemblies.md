@@ -83,8 +83,10 @@ preserving its joint values. Shared nested definitions move in every instance; t
 instance follows the pointer even when its parent is rotated differently from the first one. A drag that starts on empty space, on a part that can't move, or
 with Shift, Ctrl (Cmd) or Alt held draws a selection box instead. A drag over a selected part
 grabs that part, even where another part is in front of it: select a copy's row in the Browser
-to drag it off a grounded copy placed on top of it. Other uncaptured moves stay
-pending. Scripts and agents do the same with `occurrence.drag {occurrence or path, at, point}`,
+to drag it off a grounded copy placed on top of it. The drag is kept as a Capture Position
+step at the timeline marker, so features made before it keep the placements they were made in;
+further drags of the same part add to that step while it is the last one. Other uncaptured
+moves stay pending. Scripts and agents do the same with `occurrence.drag {occurrence or path, at, point}`,
 which moves the placement by `point - at` in world coordinates and answers the placements it
 `moved`.
 

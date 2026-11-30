@@ -106,6 +106,7 @@ fn dragging_moves_a_free_part_by_the_grabbed_point_in_one_undo_step() {
     let e = s.execute("occurrence.drag", &json!({"occurrence": base, "at": [0, 0, 0], "point": [5, 0, 0]})).unwrap_err().to_string();
     assert!(e.contains("grounded"), "{e}");
     near(origin(&s, &[base]), [0.0, 0.0, 0.0]);
+    assert!(steps(&s).is_empty(), "a refused drag records no step");
 }
 
 #[test]
@@ -122,6 +123,8 @@ fn a_drag_captures_its_part_and_leaves_other_pending_moves_pending() {
     near([t[3][0], t[3][1], t[3][2]], [3.0, 7.0, 0.0]);
     assert!(s.pending_moves.contains_key(&b), "another part's move stays pending");
     near(origin(&s, &[b]), [0.0, 9.0, 0.0]);
+    let moved: Vec<String> = ["3 mm", "7 mm", "0"].map(String::from).into();
+    assert_eq!(steps(&s), vec![vec![(a, moved)]], "the step holds the dragged part's whole move and nothing of B");
     run(&mut s, "edit.undo", json!({}));
     near(origin(&s, &[a]), [0.0, 7.0, 0.0]);
     assert!(s.pending_moves.contains_key(&a), "undo gives the pending move back");
@@ -171,14 +174,118 @@ fn joints_hold_a_part_to_something_grounded_and_carry_a_free_chain_along() {
     assert_eq!(r["moved"].as_array().map(Vec::len), Some(2), "{r}");
     near(origin(&s, &[x]), [x0[0], x0[1] + 25.0, x0[2]]);
     near(origin(&s, &[y]), [y0[0], y0[1] + 25.0, y0[2]]);
+    let chain: Vec<u64> = steps(&s).concat().into_iter().map(|(o, _)| o).collect();
+    assert_eq!(chain, vec![y, x], "one step moves the whole chain");
+    assert_eq!(run(&mut s, "joint.solve", json!({}))["conflicts"], json!([]));
+    near(origin(&s, &[x]), [x0[0], x0[1] + 25.0, x0[2]]);
     // Suppressed, the joint holds nothing.
     run(&mut s, "joint.edit", json!({"joint": "Hinge", "suppressed": true}));
     run(&mut s, "occurrence.drag", json!({"occurrence": arm, "at": [0, 0, 0], "point": [5, 0, 0]}));
 }
 
+/// The Capture Position steps in the timeline: each one's moves as (occurrence, translate text).
+fn steps(s: &Session) -> Vec<Vec<(u64, Vec<String>)>> {
+    s.doc
+        .features
+        .iter()
+        .filter_map(|f| match &f.kind {
+            solidcraft_doc::FeatureKind::CapturePosition { moves, .. } => {
+                Some(moves.iter().map(|m| (m.occurrence, m.translate.iter().map(|e| e.as_str().to_string()).collect())).collect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn mm(x: f64) -> Vec<String> {
+    vec![format!("{x} mm"), "0".into(), "0".into()]
+}
+
+/// Ref, a 20 mm box at the origin (in the root, or in a grounded part `Base` placed once), and
+/// a free part `Part` whose sketch closes the square (0,0)-(20,20) on Ref's projected corner,
+/// extruded 5 mm into `Plate`: (session, Part's occurrence).
+fn plate_beside_box(source_in_part: bool) -> (Session, u64) {
+    let mut s = Session::default();
+    if source_in_part {
+        run(&mut s, "component.create", json!({"name": "Base", "grounded": true}));
+    }
+    run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 20, "width": 20, "height": 20, "body_name": "Ref"}));
+    run(&mut s, "component.activate", json!({"component": "root"}));
+    let part = run(&mut s, "component.create", json!({"name": "Part", "grounded": false}))["occurrence"].as_u64().unwrap();
+    run(&mut s, "sketch.create", json!({"plane": "XY"}));
+    run(&mut s, "sketch.project", json!({"refs": [{"vertex": [20, 20, 20], "body": "Ref"}]}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [20, 0], [20, 20], [0, 20]], "closed": true}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"distance": 5, "body_name": "Plate"}));
+    run(&mut s, "component.activate", json!({"component": "root"}));
+    (s, part)
+}
+
+/// The plate is whole (2000 mm³, every feature built) and spans x `x0`..`x0 + 20`.
+fn assert_plate(s: &mut Session, x0: f64, what: &str) {
+    assert!(s.doc.features.iter().all(|f| s.model.result(f.id).is_some_and(|r| r.error.is_none())), "{what}: a feature failed");
+    let volume = run(s, "inspect.measure", json!({"bodies": ["Plate"]}))["total"]["volume_mm3"].as_f64().unwrap();
+    let b = s.world_state().unwrap().body("Plate").unwrap().body.exact_bounds().unwrap();
+    assert!(
+        (volume - 2000.0).abs() < 1e-6 && (b.min.x - x0).abs() < 1e-6 && (b.max.x - x0 - 20.0).abs() < 1e-6,
+        "{what}: {volume} mm³, x {}..{}",
+        b.min.x,
+        b.max.x
+    );
+}
+
+/// #22837, #22606: a drag records a Capture Position step, so the sketch drawn on another body's
+/// projected corner keeps its shape, whether that body is in the root or in a grounded part placed
+/// once. A second drag of the same part adds to that step, and undo takes each drag back.
 #[test]
-fn a_drag_and_a_world_move_leave_the_same_design() {
-    // Whatever follows a moved part (projections, joints, Properties) follows a dragged one.
+fn a_drag_records_one_step_that_keeps_earlier_sketches_and_a_second_drag_adds_to_it() {
+    for source_in_part in [false, true] {
+        let (mut s, part) = plate_beside_box(source_in_part);
+        let r = run(&mut s, "occurrence.drag", json!({"occurrence": part, "at": [10, 10, 5], "point": [20, 10, 5]}));
+        assert_plate(&mut s, 10.0, "one drag");
+        assert_eq!(steps(&s), vec![vec![(part, mm(10.0))]]);
+        let feature = s.doc.features.iter().find(|f| f.name.starts_with("CapturePosition")).map(|f| f.id);
+        assert_eq!(r["feature"].as_u64(), feature, "{r}");
+        let r = run(&mut s, "occurrence.drag", json!({"occurrence": part, "at": [20, 10, 5], "point": [30, 10, 5]}));
+        assert_eq!(r["feature"].as_u64(), feature, "the second drag adds to the same step: {r}");
+        assert_eq!(steps(&s), vec![vec![(part, mm(20.0))]]);
+        assert_plate(&mut s, 20.0, "two drags");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(steps(&s), vec![vec![(part, mm(10.0))]]);
+        assert_plate(&mut s, 10.0, "undo of the second drag");
+        run(&mut s, "edit.undo", json!({}));
+        assert!(steps(&s).is_empty());
+        assert_plate(&mut s, 0.0, "undo of the first drag");
+    }
+}
+
+/// In a design that already holds a step (Move/Copy with Capture All Positions), the plate still
+/// keeps its shape after a drag (on main the drag shifted the step's base). The dialog's step moves
+/// the same part by a plain translation, so the drag adds to it; a translation typed as an
+/// expression is kept as typed and the drag gets its own step.
+#[test]
+fn a_drag_after_a_dialog_move_keeps_the_plate() {
+    let (mut s, part) = plate_beside_box(false);
+    run(&mut s, "occurrence.move", json!({"occurrence": part, "translate": [10, 0, 0], "capture": false}));
+    run(&mut s, "component.capture_position", json!({}));
+    assert_plate(&mut s, 10.0, "the dialog move");
+    run(&mut s, "occurrence.drag", json!({"occurrence": part, "at": [20, 10, 5], "point": [30, 10, 5]}));
+    assert_eq!(steps(&s), vec![vec![(part, mm(20.0))]]);
+    assert_plate(&mut s, 20.0, "a drag after it");
+    run(&mut s, "parameters.add", json!({"name": "shift", "expression": "5 mm"}));
+    run(&mut s, "occurrence.move", json!({"occurrence": part, "translate": ["shift", 0, 0], "capture": false}));
+    run(&mut s, "component.capture_position", json!({}));
+    assert_plate(&mut s, 25.0, "a move by a parameter");
+    run(&mut s, "occurrence.drag", json!({"occurrence": part, "at": [30, 10, 5], "point": [35, 10, 5]}));
+    assert_eq!(steps(&s).len(), 3, "{:?}", steps(&s));
+    assert_eq!(steps(&s)[1], vec![(part, vec!["shift".to_string(), "0".into(), "0".into()])]);
+    assert_plate(&mut s, 30.0, "a drag after a move by a parameter");
+}
+
+#[test]
+fn a_drag_keeps_an_earlier_projection_and_a_world_move_follows_it() {
+    // A drag is a timeline step: the root sketch before it keeps the edge where it was drawn.
+    // A scripted move writes the placement and the projection follows it, as before.
     let build = || {
         let mut s = Session::default();
         part(&mut s, "Base", [0.0, 0.0, 0.0]);
@@ -190,11 +297,13 @@ fn a_drag_and_a_world_move_leave_the_same_design() {
     };
     let (mut dragged, free) = build();
     let (mut moved, _) = build();
+    let shown = |s: &Session| format!("{:?}", s.world_state().unwrap().sketches.iter().map(|k| &k.sketch.points).collect::<Vec<_>>());
+    let drawn = shown(&dragged);
     run(&mut dragged, "occurrence.drag", json!({"occurrence": free, "at": [25, 0, 0], "point": [25, 15, 0]}));
     run(&mut moved, "occurrence.move", json!({"occurrence": free, "space": "world", "translate": [0, 15, 0]}));
-    assert_eq!(dragged.doc.to_json(), moved.doc.to_json());
-    let shown = |s: &Session| format!("{:?}", s.world_state().unwrap().sketches.iter().map(|k| &k.sketch.points).collect::<Vec<_>>());
-    assert_eq!(shown(&dragged), shown(&moved));
+    near(origin(&dragged, &[free]), origin(&moved, &[free]));
+    assert_eq!(shown(&dragged), drawn);
+    assert_ne!(shown(&moved), drawn);
 }
 
 #[test]

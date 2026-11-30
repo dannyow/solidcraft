@@ -4,7 +4,7 @@
 //! (`joint.reach` moves those as far as their joints allow). A chain of joints joined to nothing
 //! fixed moves as one, so its joints stay as they are.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use solidcraft_doc::{CapturedOccurrenceMove, Document, FeatureKind, Mat, MoveSpace, is_placement, mat_inverse, mat_mul};
@@ -209,8 +209,9 @@ fn record(s: &mut Session, moves: &[(u64, Mat)], into: Option<u64>, cmd: &str) -
 
 /// The fold rule: a drag given a step (the canvas gives the one its previous frame wrote) adds to
 /// it when it is the feature just before the marker, an unsuppressed Capture Position of the
-/// active component with no joints, whose local moves name exactly the placements this drag
-/// moves. Each new move is composed into it; nothing lies between, so the timeline means the
+/// active component with no joints, whose moves are local and written as plain numbers (as a drag
+/// writes them; a step typed with a parameter stays as typed) and name each placement this drag
+/// moves exactly once. Each new move is composed into it; nothing lies between, so the timeline means the
 /// same. A sum out of the placement range gets a step of its own.
 fn fold_into_step(
     doc: &mut Document,
@@ -222,20 +223,32 @@ fn fold_into_step(
     let at = doc.marker.unwrap_or(doc.features.len()).min(doc.features.len()).checked_sub(1)?;
     let f = doc.features.get_mut(at)?;
     let FeatureKind::CapturePosition { moves, joints } = &mut f.kind else { return None };
-    if f.id != into || f.component != component || f.suppressed || !joints.is_empty() || moves.len() != steps.len() {
+    let number =
+        |e: &solidcraft_doc::Expr| e.as_str() == "0" || e.as_str().strip_suffix(" mm").is_some_and(|n| n.parse::<f64>().is_ok_and(f64::is_finite));
+    let plain = |m: &CapturedOccurrenceMove| {
+        m.space == MoveSpace::Local
+            && m.path.is_none()
+            && m.origin.is_none()
+            && m.rotate_axis.is_none()
+            && m.angle.is_none()
+            && m.translate.iter().all(number)
+    };
+    let named = |list: &[CapturedOccurrenceMove]| list.iter().map(|m| m.occurrence).collect::<BTreeSet<_>>();
+    let once = named(moves);
+    if f.id != into || f.component != component || f.suppressed || !joints.is_empty() || !moves.iter().all(plain) {
+        return None;
+    }
+    if once.len() != moves.len() || moves.len() != steps.len() || once != named(steps) {
         return None;
     }
     let mut folded = Vec::with_capacity(moves.len());
-    for m in moves.iter().filter(|m| m.space == MoveSpace::Local && m.path.is_none()) {
+    for m in moves.iter() {
         let step = steps.iter().find(|step| step.occurrence == m.occurrence)?;
         let total = mat_mul(&step.eval_delta(vals).ok()?, &m.eval_delta(vals).ok()?);
         if !is_placement(&total) {
             return None;
         }
         folded.push(captured_move_from_delta(m.occurrence, MoveSpace::Local, &total, None));
-    }
-    if folded.len() != moves.len() {
-        return None;
     }
     *moves = folded;
     Some(into)

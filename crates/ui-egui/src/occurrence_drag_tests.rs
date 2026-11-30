@@ -158,6 +158,21 @@ fn a_canvas_drag_records_one_capture_step_per_gesture() {
     assert_eq!(steps(&h), 0, "Escape leaves no step");
 }
 
+/// An exploded view is only shown: a drag on a part in it starts nothing, so the part stays where
+/// the view shows it and the timeline gets no step.
+#[test]
+fn a_drag_in_an_exploded_view_starts_nothing() {
+    let (mut h, _, free) = two_parts();
+    run(&mut h, "explode.create", json!({"name": "Apart", "moves": [{"occurrence": free, "translate": [0, 30, 0]}]}));
+    run(&mut h, "explode.show", json!({"view": "Apart"}));
+    h.frames(3);
+    let (a, b) = (screen(&mut h, Vec3::new(25.0, 35.0, 10.0)), screen(&mut h, Vec3::new(25.0, 55.0, 10.0)));
+    press_and_move(&mut h, a, b, Default::default());
+    release(&mut h, b);
+    assert!(origin(&h, &[free]).dist(Vec3::new(0.0, 30.0, 0.0)) < 1e-9, "{:?}", origin(&h, &[free]));
+    assert!(!h.app.session.doc.features.iter().any(|f| matches!(f.kind, solidcraft_engine::doc::FeatureKind::CapturePosition { .. })));
+}
+
 /// With the design active, a drag on a part inside an assembly moves that assembly's placement;
 /// with the assembly active, the part inside it.
 #[test]

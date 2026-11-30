@@ -316,9 +316,12 @@ fn dragging_a_mirrored_part_meshes_its_copies_once() {
     let mut s = Session::default();
     let occurrence = mirrored(&mut s);
     drawn(&s);
+    // Each frame passes the previous one's step, as the canvas does.
+    let mut step = Value::Null;
     for k in 1..=4 {
         let at = f64::from(k) * 3.5;
-        run(&mut s, "occurrence.drag", json!({"occurrence": occurrence, "at": [0, 0, 0], "point": [1, at, 2], "continuous": true}));
+        let p = json!({"occurrence": occurrence, "at": [0, 0, 0], "point": [1, at, 2], "continuous": true, "step": step});
+        step = run(&mut s, "occurrence.drag", p)["feature"].clone();
         assert!(s.model.last_recomputed > 0, "frame {k}: the copies are evaluated again");
         assert_eq!(drawn(&s), 0.0, "frame {k}: the copies are drawn from triangles already made");
     }
@@ -408,8 +411,10 @@ fn an_insert_after_a_mirror_keeps_its_meshes_through_a_drag() {
     let _ = std::fs::remove_dir_all(&dir);
     run(&mut s, "component.activate", json!({"component": 0}));
     drawn(&s);
+    let mut step = Value::Null;
     for k in 1..=3 {
-        run(&mut s, "occurrence.drag", json!({"occurrence": occurrence, "at": [0, 0, 0], "point": [0, f64::from(k), 0], "continuous": true}));
+        let p = json!({"occurrence": occurrence, "at": [0, 0, 0], "point": [0, f64::from(k), 0], "continuous": true, "step": step});
+        step = run(&mut s, "occurrence.drag", p)["feature"].clone();
         assert_eq!(drawn(&s), 0.0, "frame {k}");
     }
     assert_as_evaluated_afresh(&s);

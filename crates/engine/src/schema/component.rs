@@ -2126,8 +2126,9 @@ pub struct DragKeys {
     pub continuous: Option<bool>,
     /// The Capture Position step to add the move to: the `feature` an earlier drag answered (the
     /// viewport passes its previous frame's). Taken only while it is the feature just before the
-    /// marker and moves exactly these placements; otherwise, and without it, a new step.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// marker, moves exactly these placements and is written as plain numbers; otherwise, and
+    /// without it, a new step.
+    #[serde(default)]
     pub step: Option<u64>,
 }
 

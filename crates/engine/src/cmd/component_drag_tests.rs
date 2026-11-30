@@ -266,8 +266,8 @@ fn a_drag_records_one_step_that_keeps_earlier_sketches_and_a_second_drag_adds_to
 
 /// A drag adds to the step it is given (`step`, the `feature` an earlier drag answered) and to no
 /// other: a read-only command between two drags changes nothing; a drag without it, or given a
-/// step that is not just before the marker, that moves another part or that undo took away,
-/// gets a new step.
+/// step that is not just before the marker or that moves another part, gets a new step. A step
+/// undo took away and redo put back is just before the marker again and takes the drag.
 #[test]
 fn a_drag_adds_only_to_the_step_it_is_given() {
     let (mut s, part) = plate_beside_box(false);
@@ -285,11 +285,12 @@ fn a_drag_adds_only_to_the_step_it_is_given() {
     assert_ne!(second, first, "without `step`, a new step");
     drag(&mut s, other, 3.0, second);
     drag(&mut s, part, 1.0, first);
-    let gone = s.doc.features.last().map(|f| f.id);
+    let back = s.doc.features.last().map(|f| f.id);
     run(&mut s, "edit.undo", json!({}));
-    drag(&mut s, part, 2.0, gone);
-    assert_eq!(steps(&s), vec![vec![(part, mm(15.0))], vec![(part, mm(1.0))], vec![(other, mm(3.0))], vec![(part, mm(2.0))]]);
-    assert_plate(&mut s, 18.0, "four steps");
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(drag(&mut s, part, 2.0, back), back);
+    assert_eq!(steps(&s), vec![vec![(part, mm(15.0))], vec![(part, mm(1.0))], vec![(other, mm(3.0))], vec![(part, mm(3.0))]]);
+    assert_plate(&mut s, 19.0, "four steps");
 }
 
 /// An exploded view is only shown: a drag while it is shown keeps its offset out of the step.
@@ -306,24 +307,27 @@ fn a_drag_in_an_exploded_view_records_only_the_drag() {
 }
 
 /// In a design that already holds a step (Move/Copy with Capture All Positions), the plate still
-/// keeps its shape after a drag (on main the drag shifted the step's base). A drag adds only to a
-/// step a drag wrote: the dialog's steps, typed as numbers or by a parameter, stay as typed.
+/// keeps its shape after a drag (on main the drag shifted the step's base). A drag given the
+/// dialog's step adds to it when it is written as plain numbers; a step typed with a parameter
+/// stays as typed and the drag gets a new step.
 #[test]
 fn a_drag_after_a_dialog_move_keeps_the_plate() {
     let (mut s, part) = plate_beside_box(false);
     run(&mut s, "occurrence.move", json!({"occurrence": part, "translate": [10, 0, 0], "capture": false}));
     run(&mut s, "component.capture_position", json!({}));
     assert_plate(&mut s, 10.0, "the dialog move");
-    run(&mut s, "occurrence.drag", json!({"occurrence": part, "at": [20, 10, 5], "point": [30, 10, 5]}));
-    assert_eq!(steps(&s), vec![vec![(part, mm(10.0))], vec![(part, mm(10.0))]]);
+    let dialog = s.doc.features.last().map(|f| f.id);
+    run(&mut s, "occurrence.drag", json!({"occurrence": part, "at": [20, 10, 5], "point": [30, 10, 5], "step": dialog}));
+    assert_eq!(steps(&s), vec![vec![(part, mm(20.0))]]);
     assert_plate(&mut s, 20.0, "a drag after it");
     run(&mut s, "parameters.add", json!({"name": "shift", "expression": "5 mm"}));
     run(&mut s, "occurrence.move", json!({"occurrence": part, "translate": ["shift", 0, 0], "capture": false}));
     run(&mut s, "component.capture_position", json!({}));
     assert_plate(&mut s, 25.0, "a move by a parameter");
-    run(&mut s, "occurrence.drag", json!({"occurrence": part, "at": [30, 10, 5], "point": [35, 10, 5]}));
-    assert_eq!(steps(&s).len(), 4, "{:?}", steps(&s));
-    assert_eq!(steps(&s)[2], vec![(part, vec!["shift".to_string(), "0".into(), "0".into()])]);
+    let typed = s.doc.features.last().map(|f| f.id);
+    run(&mut s, "occurrence.drag", json!({"occurrence": part, "at": [30, 10, 5], "point": [35, 10, 5], "step": typed}));
+    assert_eq!(steps(&s).len(), 3, "{:?}", steps(&s));
+    assert_eq!(steps(&s)[1], vec![(part, vec!["shift".to_string(), "0".into(), "0".into()])]);
     assert_plate(&mut s, 30.0, "a drag after a move by a parameter");
 }
 

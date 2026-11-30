@@ -83,7 +83,9 @@ pub fn start(app: &mut SolveApp, proj: &Proj, p: Pos2) -> bool {
     let Some((body, at)) = grabbed_face(app, proj, p) else { return false };
     let Some(path) = placement_of(app, &body) else { return false };
     let s = &app.session;
-    if s.drag_group(&path).is_err() {
+    // An exploded view is only shown: a drag would take the design's placements under a pointer on
+    // the shown ones (the Forms combine preview refuses it too). Turn the view off to drag.
+    if s.drag_group(&path).is_err() || !s.exploded.is_empty() {
         return false;
     }
     let Some(local) = s.occurrence_placement(&path).ok().and_then(|x| mat_inverse(&x.world)).map(|inv| apply_point(&inv, at)) else {

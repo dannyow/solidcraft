@@ -37,8 +37,6 @@ pub struct Drag {
     step: Option<Arc<Document>>,
     /// The Capture Position step this drag's frames add to (the last frame's reply `feature`).
     feature: Option<u64>,
-    /// The part is shown in an exploded view: the press is held until release and nothing moves.
-    shown_apart: bool,
 }
 
 /// The placement a drag on `body` moves: the one on its path just inside the active placement.
@@ -81,7 +79,8 @@ pub(crate) fn grabbed_face(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<(Stri
 }
 
 /// Begin a drag on the part under `p` when nothing holds it in place. True when the press is
-/// taken: a drag began, or the part is shown in an exploded view and nothing else may start.
+/// taken: a drag began, or a part without joints is shown in an exploded view and nothing else
+/// may start (a part with joints goes on to `joint_drag`, as before).
 pub fn start(app: &mut SolveApp, proj: &Proj, p: Pos2) -> bool {
     let Some((body, at)) = grabbed_face(app, proj, p) else { return false };
     let Some(path) = placement_of(app, &body) else { return false };
@@ -91,27 +90,28 @@ pub fn start(app: &mut SolveApp, proj: &Proj, p: Pos2) -> bool {
     // the shown ones (the Forms combine preview refuses it too). Turn the view off to drag.
     let apart = |id: &u64| s.exploded.get(id).is_some_and(|m| s.pending_moves.get(id) == Some(m));
     if group.iter().flatten().any(apart) {
-        let normal = proj.ray(p).1;
-        let held = Drag { path, local: at, origin: at, normal, checkpoint: None, step: None, feature: None, shown_apart: true };
-        app.viewport.occurrence_drag = Some(held);
+        let jointed = |id: &u64| s.doc.assembly.joints.iter().any(|j| !j.suppressed && (j.a.occurrence == *id || j.b.occurrence == *id));
+        if group.iter().flatten().any(jointed) {
+            return false;
+        }
+        app.viewport.occurrence_held = true;
         return true;
     }
     let Some(local) = s.occurrence_placement(&path).ok().and_then(|x| mat_inverse(&x.world)).map(|inv| apply_point(&inv, at)) else {
         return false;
     };
     let checkpoint = app.session.execute("edit.checkpoint", &json!({})).ok().and_then(|r| r["checkpoint"].as_u64());
-    app.viewport.occurrence_drag =
-        Some(Drag { path, local, origin: at, normal: proj.ray(p).1, checkpoint, step: None, feature: None, shown_apart: false });
+    app.viewport.occurrence_drag = Some(Drag { path, local, origin: at, normal: proj.ray(p).1, checkpoint, step: None, feature: None });
     true
 }
 
 pub fn active(app: &SolveApp) -> bool {
-    app.viewport.occurrence_drag.is_some()
+    app.viewport.occurrence_drag.is_some() || app.viewport.occurrence_held
 }
 
 /// Bring the grabbed point to the pointer at `p`.
 pub fn to(app: &mut SolveApp, proj: &Proj, p: Pos2) {
-    let Some(d) = app.viewport.occurrence_drag.clone().filter(|d| !d.shown_apart) else { return };
+    let Some(d) = app.viewport.occurrence_drag.clone() else { return };
     // Something else took the drag's undo step (undo pressed mid-drag): the drag ends there.
     if let Some(doc) = &d.step
         && !app.session.undo.last().is_some_and(|step| Arc::ptr_eq(&step.doc, doc))
@@ -164,6 +164,7 @@ pub fn to(app: &mut SolveApp, proj: &Proj, p: Pos2) {
 
 /// Let go: the part stays where it was dragged.
 pub fn end(app: &mut SolveApp) {
+    app.viewport.occurrence_held = false;
     if let Some(Drag { checkpoint: Some(checkpoint), .. }) = app.viewport.occurrence_drag.take() {
         let _ = app.session.execute("edit.restore_checkpoint", &json!({"checkpoint": checkpoint, "forget": true}));
     }
@@ -171,6 +172,9 @@ pub fn end(app: &mut SolveApp) {
 
 /// Escape: the part goes back, and the drag leaves no undo step. True when a drag was cancelled.
 pub fn cancel(app: &mut SolveApp) -> bool {
+    if std::mem::take(&mut app.viewport.occurrence_held) {
+        return true;
+    }
     let Some(d) = app.viewport.occurrence_drag.take() else { return false };
     match d.checkpoint {
         Some(checkpoint) => drop(app.session.execute("edit.restore_checkpoint", &json!({"checkpoint": checkpoint}))),

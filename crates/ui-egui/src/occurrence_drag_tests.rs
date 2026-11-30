@@ -162,7 +162,7 @@ fn a_canvas_drag_records_one_capture_step_per_gesture() {
 /// with no box selection or Press Pull, and the timeline gets no step. Once the view is no longer
 /// shown (undo), the part drags again.
 #[test]
-fn a_drag_in_an_exploded_view_starts_nothing() {
+fn a_press_on_a_part_shown_exploded_moves_nothing_until_the_view_is_undone() {
     let (mut h, _, free) = two_parts();
     let steps = |h: &Harness| {
         h.app.session.doc.features.iter().filter(|f| matches!(f.kind, solidcraft_engine::doc::FeatureKind::CapturePosition { .. })).count()
@@ -185,6 +185,45 @@ fn a_drag_in_an_exploded_view_starts_nothing() {
     release(&mut h, b);
     assert!(origin(&h, &[free]).dist(Vec3::new(0.0, 10.0, 0.0)) < 0.5, "{:?}", origin(&h, &[free]));
     assert_eq!(steps(&h), 1);
+}
+
+/// A chain with a joint and a part shown in an exploded view reaches along its joint, as before;
+/// no step.
+#[test]
+fn a_jointed_part_shown_exploded_reaches_along_its_joint() {
+    let (mut h, _, free) = two_parts();
+    run(&mut h, "component.activate", json!({"component": "root"}));
+    let mate = run(&mut h, "component.create", json!({"name": "Mate"}))["occurrence"].as_u64().expect("occurrence");
+    run(&mut h, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [20, 20, 0]}));
+    run(&mut h, "component.activate", json!({"component": "root"}));
+    let at = |o: u64, y: f64| json!({"occurrence": o, "point": [25, y, 10], "z": [0, 0, 1]});
+    run(&mut h, "joint.create", json!({"type": "revolute", "a": at(free, 5.0), "b": at(mate, 25.0), "flip": true}));
+    run(&mut h, "explode.create", json!({"name": "Apart", "moves": [{"occurrence": free, "translate": [0, 30, 0]}]}));
+    run(&mut h, "explode.show", json!({"view": "Apart"}));
+    h.frames(3);
+    // Mate turns on the joint; its chain holds Free, which the view shows apart.
+    let (a, b) = (screen(&mut h, Vec3::new(28.0, 5.0, 10.0)), screen(&mut h, Vec3::new(28.0, 12.0, 10.0)));
+    press_and_move(&mut h, a, b, Default::default());
+    assert!(crate::joint_drag::active(&h.app) && !crate::occurrence_drag::active(&h.app), "the joint drag takes the press");
+    release(&mut h, b);
+    assert!(!h.app.session.doc.features.iter().any(|f| matches!(f.kind, solidcraft_engine::doc::FeatureKind::CapturePosition { .. })));
+}
+
+/// A part an exploded view leaves in place drags while the view is shown, with a step.
+#[test]
+fn a_part_the_exploded_view_leaves_in_place_drags() {
+    let (mut h, base, free) = two_parts();
+    run(&mut h, "explode.create", json!({"name": "Apart", "moves": [{"occurrence": base, "translate": [0, -30, 0]}]}));
+    run(&mut h, "explode.show", json!({"view": "Apart"}));
+    h.frames(3);
+    let (a, b) = (screen(&mut h, Vec3::new(25.0, 5.0, 10.0)), screen(&mut h, Vec3::new(25.0, 15.0, 10.0)));
+    press_and_move(&mut h, a, b, Default::default());
+    release(&mut h, b);
+    assert!(origin(&h, &[free]).dist(Vec3::new(0.0, 10.0, 0.0)) < 0.5, "{:?}", origin(&h, &[free]));
+    assert_eq!(
+        h.app.session.doc.features.iter().filter(|f| matches!(f.kind, solidcraft_engine::doc::FeatureKind::CapturePosition { .. })).count(),
+        1
+    );
 }
 
 /// With the design active, a drag on a part inside an assembly moves that assembly's placement;

@@ -555,6 +555,8 @@ pub struct ViewportState {
     pub(crate) joint_motions: Option<joint_motions::DragMotions>,
     /// A free part being dragged to a new place (#2804).
     pub(crate) occurrence_drag: Option<crate::occurrence_drag::Drag>,
+    /// A press on a free part shown in an exploded view, held until release: nothing moves.
+    pub(crate) occurrence_held: bool,
     /// Extrude by pulling a face or profile.
     pub(crate) drag_extrude: crate::drag_extrude::State,
     /// The plane the grid was last drawn on while Preferences ▸ Grid follows the view is on
@@ -10496,7 +10498,9 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
                 // first frame on, the one it began on, not the frame's placed again.
                 joint_motions::follow(app);
             } else if crate::occurrence_drag::active(app) {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if app.viewport.occurrence_drag.is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
                 crate::occurrence_drag::to(app, &proj, p);
             }
         }

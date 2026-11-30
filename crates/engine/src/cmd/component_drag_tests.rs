@@ -175,7 +175,7 @@ fn joints_hold_a_part_to_something_grounded_and_carry_a_free_chain_along() {
     near(origin(&s, &[x]), [x0[0], x0[1] + 25.0, x0[2]]);
     near(origin(&s, &[y]), [y0[0], y0[1] + 25.0, y0[2]]);
     // Grabbed by the other member, the chain's next drag adds to the same step.
-    run(&mut s, "occurrence.drag", json!({"occurrence": x, "at": [0, 0, 0], "point": [5, 0, 0]}));
+    run(&mut s, "occurrence.drag", json!({"occurrence": x, "at": [0, 0, 0], "point": [5, 0, 0], "step": r["feature"]}));
     let steps = steps(&s);
     assert_eq!(steps.len(), 1, "one step moves the whole chain: {steps:?}");
     assert_eq!(steps[0].iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![y, x]);
@@ -251,7 +251,7 @@ fn a_drag_records_one_step_that_keeps_earlier_sketches_and_a_second_drag_adds_to
         assert_eq!(steps(&s), vec![vec![(part, mm(10.0))]]);
         let feature = s.doc.features.iter().find(|f| f.name.starts_with("CapturePosition")).map(|f| f.id);
         assert_eq!(r["feature"].as_u64(), feature, "{r}");
-        let r = run(&mut s, "occurrence.drag", json!({"occurrence": part, "at": [20, 10, 5], "point": [30, 10, 5]}));
+        let r = run(&mut s, "occurrence.drag", json!({"occurrence": part, "at": [20, 10, 5], "point": [30, 10, 5], "step": feature}));
         assert_eq!(r["feature"].as_u64(), feature, "the second drag adds to the same step: {r}");
         assert_eq!(steps(&s), vec![vec![(part, mm(20.0))]]);
         assert_plate(&mut s, 20.0, "two drags");
@@ -264,26 +264,45 @@ fn a_drag_records_one_step_that_keeps_earlier_sketches_and_a_second_drag_adds_to
     }
 }
 
-/// Any other command ends the run of drags: after an undo, a redo or a measure the next drag
-/// gets a new step instead of adding to one that was removed, changed or put back.
+/// A drag adds to the step it is given (`step`, the `feature` an earlier drag answered) and to no
+/// other: a read-only command between two drags changes nothing; a drag without it, or given a
+/// step that is not just before the marker, that moves another part or that undo took away,
+/// gets a new step.
 #[test]
-fn a_drag_after_another_command_gets_a_new_step() {
+fn a_drag_adds_only_to_the_step_it_is_given() {
     let (mut s, part) = plate_beside_box(false);
-    let drag = |s: &mut Session, from: f64, to: f64| {
-        run(s, "occurrence.drag", json!({"occurrence": part, "at": [from, 10, 5], "point": [to, 10, 5]}));
+    let other = run(&mut s, "component.create", json!({"name": "Other", "grounded": false}))["occurrence"].as_u64().unwrap();
+    run(&mut s, "component.activate", json!({"component": "root"}));
+    let drag = |s: &mut Session, occurrence: u64, by: f64, step: Option<u64>| {
+        run(s, "occurrence.drag", json!({"occurrence": occurrence, "at": [0, 0, 0], "point": [by, 0, 0], "step": step}))["feature"].as_u64()
     };
-    drag(&mut s, 10.0, 20.0);
-    drag(&mut s, 20.0, 30.0);
+    let first = drag(&mut s, part, 10.0, None);
+    run(&mut s, "document.revision", json!({}));
+    run(&mut s, "assembly.bom", json!({}));
+    assert_eq!(drag(&mut s, part, 5.0, first), first);
+    assert_eq!(steps(&s), vec![vec![(part, mm(15.0))]]);
+    let second = drag(&mut s, part, 1.0, None);
+    assert_ne!(second, first, "without `step`, a new step");
+    drag(&mut s, other, 3.0, second);
+    drag(&mut s, part, 1.0, first);
+    let gone = s.doc.features.last().map(|f| f.id);
     run(&mut s, "edit.undo", json!({}));
-    drag(&mut s, 20.0, 25.0);
-    assert_eq!(steps(&s), vec![vec![(part, mm(10.0))], vec![(part, mm(5.0))]]);
-    run(&mut s, "edit.undo", json!({}));
-    run(&mut s, "edit.redo", json!({}));
-    drag(&mut s, 25.0, 27.0);
-    run(&mut s, "inspect.measure", json!({"bodies": ["Plate"]}));
-    drag(&mut s, 27.0, 28.0);
-    assert_eq!(steps(&s).len(), 4, "{:?}", steps(&s));
+    drag(&mut s, part, 2.0, gone);
+    assert_eq!(steps(&s), vec![vec![(part, mm(15.0))], vec![(part, mm(1.0))], vec![(other, mm(3.0))], vec![(part, mm(2.0))]]);
     assert_plate(&mut s, 18.0, "four steps");
+}
+
+/// An exploded view is only shown: a drag while it is shown keeps its offset out of the step.
+#[test]
+fn a_drag_in_an_exploded_view_records_only_the_drag() {
+    let mut s = Session::default();
+    part(&mut s, "Base", [0.0, 0.0, 0.0]);
+    let (_, free) = part(&mut s, "Free", [20.0, 0.0, 0.0]);
+    run(&mut s, "explode.create", json!({"name": "Apart", "moves": [{"occurrence": free, "translate": [0, 0, 30]}]}));
+    run(&mut s, "explode.show", json!({"view": "Apart"}));
+    near(origin(&s, &[free]), [0.0, 0.0, 30.0]);
+    run(&mut s, "occurrence.drag", json!({"occurrence": free, "at": [25, 5, 40], "point": [25, 10, 40]}));
+    assert_eq!(steps(&s), vec![vec![(free, vec!["0".into(), "5 mm".into(), "0".into()])]]);
 }
 
 /// In a design that already holds a step (Move/Copy with Capture All Positions), the plate still
@@ -317,8 +336,9 @@ fn a_drag_of_a_part_with_a_pending_turn_keeps_one_step() {
     let (_, free) = part(&mut s, "Free", [20.0, 0.0, 0.0]);
     run(&mut s, "occurrence.move", json!({"occurrence": free, "axis": [0, 0, 1], "angle": "90 deg", "capture": false}));
     let start = origin(&s, &[free]);
+    let mut step = Value::Null;
     for (from, to) in [(0.0, 4.0), (4.0, 10.0)] {
-        run(&mut s, "occurrence.drag", json!({"occurrence": free, "at": [0, from, 0], "point": [0, to, 0]}));
+        step = run(&mut s, "occurrence.drag", json!({"occurrence": free, "at": [0, from, 0], "point": [0, to, 0], "step": step}))["feature"].clone();
     }
     assert_eq!(steps(&s).len(), 1, "{:?}", steps(&s));
     near(origin(&s, &[free]), [start[0], start[1] + 10.0, start[2]]);
@@ -336,8 +356,9 @@ fn drags_that_sum_past_the_range_get_two_steps() {
     let far = run(&mut s, "component.create", json!({"name": "Far"}))["occurrence"].as_u64().unwrap();
     run(&mut s, "component.activate", json!({"component": "root"}));
     run(&mut s, "occurrence.move", json!({"occurrence": far, "translate": [-9e8, 0, 0]}));
+    let mut step = Value::Null;
     for (from, to) in [(-9e8, 0.0), (0.0, 9e8)] {
-        run(&mut s, "occurrence.drag", json!({"occurrence": far, "at": [from, 0, 0], "point": [to, 0, 0]}));
+        step = run(&mut s, "occurrence.drag", json!({"occurrence": far, "at": [from, 0, 0], "point": [to, 0, 0], "step": step}))["feature"].clone();
     }
     assert_eq!(steps(&s).len(), 2, "{:?}", steps(&s));
     run(&mut s, "timeline.compute_all", json!({}));
@@ -400,6 +421,7 @@ fn bad_drag_parameters_are_refused() {
         json!({"path": [free, free], "at": [0, 0, 0], "point": [1, 0, 0]}),
         json!({"path": [999_999], "at": [0, 0, 0], "point": [1, 0, 0]}),
         json!({"occurrence": "nothing", "at": [0, 0, 0], "point": [1, 0, 0]}),
+        json!({"occurrence": free, "at": [0, 0, 0], "point": [1, 0, 0], "step": "x"}),
     ] {
         assert!(s.execute("occurrence.drag", &p).is_err(), "{p}");
     }

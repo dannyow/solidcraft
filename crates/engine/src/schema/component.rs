@@ -2124,6 +2124,11 @@ pub struct DragKeys {
     /// changes nothing else. Default: `false`.
     #[serde(default)]
     pub continuous: Option<bool>,
+    /// The Capture Position step to add the move to: the `feature` an earlier drag answered (the
+    /// viewport passes its previous frame's). Taken only while it is the feature just before the
+    /// marker and moves exactly these placements; otherwise, and without it, a new step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
 }
 
 /// `occurrence.drag`'s parameters: [`DragKeys`], read as the handler reads them: `path` stands
@@ -2162,9 +2167,9 @@ pub struct DragResult {
     pub translate: [f64; 3],
     /// What the call gave as `continuous`.
     pub continuous: bool,
-    /// The Capture Position feature that holds the move: a new one, or the step just before the
-    /// marker when it moves the same placements by plain translations (the drag is added to it).
-    /// None when the drag moved nothing.
+    /// The Capture Position feature that holds the move: the `step` given when it could take it
+    /// (just before the marker, moving exactly these placements), otherwise a new one. None when
+    /// the drag moved nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature: Option<u64>,
     /// In the warn parameter-check mode: what the call's parameters got wrong.

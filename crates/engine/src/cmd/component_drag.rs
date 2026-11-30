@@ -121,12 +121,15 @@ pub(super) fn drag(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("at").is_none() || p.get("point").is_none() {
         return Err(bad(cmd, "`at` and `point` must both be given"));
     }
+    let into = p.get("step").filter(|v| !v.is_null()).map(|v| v.as_u64().ok_or_else(|| bad(cmd, "`step` must be a feature id"))).transpose()?;
     let at = move_vector(p, "at", Default::default(), true, cmd)?;
     let point = move_vector(p, "point", Default::default(), true, cmd)?;
     let t = point - at;
     let world_move = translation(t);
     let group = s.drag_group(&path).map_err(|e| bad(cmd, e.to_string()))?;
-    let dragged = s.occurrence_placement(&path).map_err(|e| bad(cmd, e.to_string()))?;
+    // Placements as the design has them: an exploded view is only shown, so it stays out of the step.
+    let shown = s.uncaptured_moves().into_owned();
+    let dragged = s.occurrence_placement_with(&path, &shown).map_err(|e| bad(cmd, e.to_string()))?;
     let inverse = mat_inverse(&dragged.parent_world).ok_or_else(|| bad(cmd, "parent frame is singular"))?;
     let local_delta = mat_mul(&mat_mul(&inverse, &world_move), &dragged.parent_world);
     // Joints refer to shared occurrence definitions, and the solver places them through their
@@ -136,13 +139,13 @@ pub(super) fn drag(s: &mut Session, p: &Value) -> Result<Value> {
     let parent = s.doc.occurrences.iter().find(|o| o.id == dragged.occurrence).map_or(0, |o| o.parent);
     let mut first_path = s.doc.first_path(parent);
     first_path.push(dragged.occurrence);
-    let first = s.occurrence_placement(&first_path).map_err(|e| bad(cmd, e.to_string()))?;
+    let first = s.occurrence_placement_with(&first_path, &shown).map_err(|e| bad(cmd, e.to_string()))?;
     let first_inverse = mat_inverse(&first.parent_world).ok_or_else(|| bad(cmd, "parent frame is singular"))?;
     let world_delta = mat_mul(&mat_mul(&first.parent_world, &local_delta), &first_inverse);
     // Every new position first, from the placements as they are, then all of them at once.
     let mut moves = Vec::with_capacity(group.len());
     for placement_path in &group {
-        let placement = s.occurrence_placement(placement_path).map_err(|e| bad(cmd, e.to_string()))?;
+        let placement = s.occurrence_placement_with(placement_path, &shown).map_err(|e| bad(cmd, e.to_string()))?;
         let inverse = mat_inverse(&placement.parent_world).ok_or_else(|| bad(cmd, "parent frame is singular"))?;
         let delta =
             if placement.occurrence == dragged.occurrence { local_delta } else { mat_mul(&mat_mul(&inverse, &world_delta), &placement.parent_world) };
@@ -154,7 +157,7 @@ pub(super) fn drag(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let moved: Vec<u64> = moves.iter().map(|(id, _)| *id).collect();
     // Rounding noise is no move, as the canvas's own guard has it.
-    let feature = if (t.x * t.x + t.y * t.y + t.z * t.z).sqrt() < 1e-9 { None } else { Some(record(s, &moves, cmd)?) };
+    let feature = if (t.x * t.x + t.y * t.y + t.z * t.z).sqrt() < 1e-9 { None } else { Some(record(s, &moves, into, cmd)?) };
     let continuous = p.get("continuous").and_then(Value::as_bool).unwrap_or(false);
     super::reply(DragResult {
         occurrence: path.last().copied().unwrap_or_default(),
@@ -170,9 +173,9 @@ pub(super) fn drag(s: &mut Session, p: &Value) -> Result<Value> {
 /// Write the drag as a Capture Position step, as Move/Copy with Capture All Positions does, so
 /// that features before the step keep the placements they were made in (#22837). Each move is
 /// stored as the local change from the placement's stored transform, so a pending move of a
-/// dragged part is taken into the step and other pending moves stay pending. Returns the
-/// step's feature id.
-fn record(s: &mut Session, moves: &[(u64, Mat)], cmd: &str) -> Result<u64> {
+/// dragged part is taken into the step and other pending moves stay pending. The move is added
+/// to the step `into` when it may take it ([`fold_into_step`]). Returns the step's feature id.
+fn record(s: &mut Session, moves: &[(u64, Mat)], into: Option<u64>, cmd: &str) -> Result<u64> {
     let mut steps = Vec::with_capacity(moves.len());
     for (id, next) in moves {
         let Some(prev) = s.doc.occurrences.iter().find(|o| o.id == *id).map(|o| o.transform) else { continue };
@@ -182,8 +185,7 @@ fn record(s: &mut Session, moves: &[(u64, Mat)], cmd: &str) -> Result<u64> {
         s.clear_pending_move(*id);
     }
     let active_component = s.active_component;
-    let (vals, _) = s.doc.param_values();
-    let owned = s.drag_step.take();
+    let vals = into.map(|_| s.doc.param_values().0);
     let doc = s.doc_mut();
     for (id, next) in moves {
         if let Some(o) = doc.occurrences.iter_mut().find(|o| o.id == *id) {
@@ -191,42 +193,40 @@ fn record(s: &mut Session, moves: &[(u64, Mat)], cmd: &str) -> Result<u64> {
             o.transform = *next;
         }
     }
-    let written = match owned.and_then(|owned| fold_into_drag_step(doc, &vals, active_component, &owned, &steps)) {
-        Some(folded) => folded,
-        None => {
-            let id = doc.add_feature(FeatureKind::CapturePosition { moves: steps.clone(), joints: Vec::new() }, None)?;
-            if active_component != 0
-                && let Some(f) = doc.feature_mut(id)
-            {
-                f.component = active_component;
-            }
-            (id, steps)
-        }
-    };
-    let id = written.0;
-    s.drag_step = Some(written);
+    if let (Some(into), Some(vals)) = (into, &vals)
+        && let Some(id) = fold_into_step(doc, vals, active_component, into, &steps)
+    {
+        return Ok(id);
+    }
+    let id = doc.add_feature(FeatureKind::CapturePosition { moves: steps, joints: Vec::new() }, None)?;
+    if active_component != 0
+        && let Some(f) = doc.feature_mut(id)
+    {
+        f.component = active_component;
+    }
     Ok(id)
 }
 
-/// The fold rule: one step per run of drags. When the feature just before the marker is the
-/// step the last drag wrote (`owned`), still as it wrote it and moving the same placements, each
-/// new move is composed into it. Nothing lies between the two steps, so the timeline means the
+/// The fold rule: a drag given a step (the canvas gives the one its previous frame wrote) adds to
+/// it when it is the feature just before the marker, an unsuppressed Capture Position of the
+/// active component with no joints, whose local moves name exactly the placements this drag
+/// moves. Each new move is composed into it; nothing lies between, so the timeline means the
 /// same. A sum out of the placement range gets a step of its own.
-fn fold_into_drag_step(
+fn fold_into_step(
     doc: &mut Document,
     vals: &BTreeMap<String, solidcraft_doc::expr::Value>,
     component: u64,
-    owned: &(u64, Vec<CapturedOccurrenceMove>),
+    into: u64,
     steps: &[CapturedOccurrenceMove],
-) -> Option<(u64, Vec<CapturedOccurrenceMove>)> {
+) -> Option<u64> {
     let at = doc.marker.unwrap_or(doc.features.len()).min(doc.features.len()).checked_sub(1)?;
     let f = doc.features.get_mut(at)?;
     let FeatureKind::CapturePosition { moves, joints } = &mut f.kind else { return None };
-    if f.id != owned.0 || *moves != owned.1 || f.component != component || f.suppressed || !joints.is_empty() || moves.len() != steps.len() {
+    if f.id != into || f.component != component || f.suppressed || !joints.is_empty() || moves.len() != steps.len() {
         return None;
     }
     let mut folded = Vec::with_capacity(moves.len());
-    for m in moves.iter() {
+    for m in moves.iter().filter(|m| m.space == MoveSpace::Local && m.path.is_none()) {
         let step = steps.iter().find(|step| step.occurrence == m.occurrence)?;
         let total = mat_mul(&step.eval_delta(vals).ok()?, &m.eval_delta(vals).ok()?);
         if !is_placement(&total) {
@@ -234,6 +234,9 @@ fn fold_into_drag_step(
         }
         folded.push(captured_move_from_delta(m.occurrence, MoveSpace::Local, &total, None));
     }
-    moves.clone_from(&folded);
-    Some((f.id, folded))
+    if folded.len() != moves.len() {
+        return None;
+    }
+    *moves = folded;
+    Some(into)
 }

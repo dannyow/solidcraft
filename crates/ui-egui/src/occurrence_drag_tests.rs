@@ -126,11 +126,12 @@ fn escape_cancels_a_drag() {
 }
 
 /// #22837: a canvas drag records one Capture Position step for the whole gesture, not one per
-/// frame; a second gesture gets its own step; undo takes each gesture back and Escape leaves no
-/// step.
+/// frame, also with the Bill of Materials open (it runs `assembly.bom` after every change); a
+/// second gesture gets its own step; undo takes each gesture back and Escape leaves no step.
 #[test]
 fn a_canvas_drag_records_one_capture_step_per_gesture() {
     let (mut h, _, free) = two_parts();
+    crate::bom_panel::open(&mut h.app);
     let steps = |h: &Harness| {
         h.app.session.doc.features.iter().filter(|f| matches!(f.kind, solidcraft_engine::doc::FeatureKind::CapturePosition { .. })).count()
     };

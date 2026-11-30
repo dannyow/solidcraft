@@ -296,8 +296,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
         "occurrence or path: exact placement; at: [x,y,z] world point on it; point: [x,y,z] where it goes. Moves the placement by \
          point - at (with any chain of joints it is in that is joined to nothing grounded) and captures its position as a Capture \
-         Position step at the marker, so earlier features keep the placements they were made in; drags with no other command \
-         between add to one step. Other pending moves stay pending; the reply's feature is the step. Shared definitions move in all placements. Grounded parts and parts joints hold to something fixed are refused (joint.reach moves those)",
+         Position step at the marker, so earlier features keep the placements they were made in; with step: a feature id an \
+         earlier drag answered, the move is added to that step while it is just before the marker and moves exactly these \
+         placements. Other pending moves stay pending; the reply's feature is the step. Shared definitions move in all placements. Grounded parts and parts joints hold to something fixed are refused (joint.reach moves those)",
     ),
     CommandSpec::new("occurrence.align", "Align Occurrence", crate::checked!("occurrence.align", align::align)).begins_edit()
         .icon("align")

@@ -187,10 +187,10 @@ fn a_press_on_a_part_shown_exploded_moves_nothing_until_the_view_is_undone() {
     assert_eq!(steps(&h), 1);
 }
 
-/// A chain with a joint and a part shown in an exploded view reaches along its joint, as before;
-/// no step.
+/// A press on a part of a jointed chain that an exploded view moves is held too: no joint drag,
+/// Press Pull, box selection or step.
 #[test]
-fn a_jointed_part_shown_exploded_reaches_along_its_joint() {
+fn a_press_on_a_jointed_part_shown_exploded_is_held() {
     let (mut h, _, free) = two_parts();
     run(&mut h, "component.activate", json!({"component": "root"}));
     let mate = run(&mut h, "component.create", json!({"name": "Mate"}))["occurrence"].as_u64().expect("occurrence");
@@ -201,15 +201,17 @@ fn a_jointed_part_shown_exploded_reaches_along_its_joint() {
     run(&mut h, "explode.create", json!({"name": "Apart", "moves": [{"occurrence": free, "translate": [0, 30, 0]}]}));
     run(&mut h, "explode.show", json!({"view": "Apart"}));
     h.frames(3);
-    // Mate turns on the joint; its chain holds Free, which the view shows apart.
-    let (a, b) = (screen(&mut h, Vec3::new(28.0, 5.0, 10.0)), screen(&mut h, Vec3::new(28.0, 12.0, 10.0)));
+    let (a, b) = (screen(&mut h, Vec3::new(27.0, 35.0, 10.0)), screen(&mut h, Vec3::new(27.0, 45.0, 10.0)));
     press_and_move(&mut h, a, b, Default::default());
-    assert!(crate::joint_drag::active(&h.app) && !crate::occurrence_drag::active(&h.app), "the joint drag takes the press");
+    assert!(h.app.viewport.occurrence_held && !crate::joint_drag::active(&h.app), "the press is held");
+    assert!(h.app.viewport.boxsel.is_none() && !crate::drag_extrude::started(&h.app), "nothing else starts");
     release(&mut h, b);
+    assert!(!h.app.viewport.occurrence_held);
     assert!(!h.app.session.doc.features.iter().any(|f| matches!(f.kind, solidcraft_engine::doc::FeatureKind::CapturePosition { .. })));
 }
 
-/// A part an exploded view leaves in place drags while the view is shown, with a step.
+/// A part an exploded view leaves in place drags while the view is shown, with a step: a fence
+/// against a gate that refuses every drag while any view is shown.
 #[test]
 fn a_part_the_exploded_view_leaves_in_place_drags() {
     let (mut h, base, free) = two_parts();

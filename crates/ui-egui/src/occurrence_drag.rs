@@ -79,8 +79,8 @@ pub(crate) fn grabbed_face(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<(Stri
 }
 
 /// Begin a drag on the part under `p` when nothing holds it in place. True when the press is
-/// taken: a drag began, or a part without joints is shown in an exploded view and nothing else
-/// may start (a part with joints goes on to `joint_drag`, as before).
+/// taken: a drag began, or a part of the drag group is shown in an exploded view and nothing else
+/// may start.
 pub fn start(app: &mut SolveApp, proj: &Proj, p: Pos2) -> bool {
     let Some((body, at)) = grabbed_face(app, proj, p) else { return false };
     let Some(path) = placement_of(app, &body) else { return false };
@@ -89,11 +89,7 @@ pub fn start(app: &mut SolveApp, proj: &Proj, p: Pos2) -> bool {
     // An exploded view is only shown: a drag would take the design's placements under a pointer on
     // the shown ones (the Forms combine preview refuses it too). Turn the view off to drag.
     let apart = |id: &u64| s.exploded.get(id).is_some_and(|m| s.pending_moves.get(id) == Some(m));
-    if group.iter().flatten().any(apart) {
-        let jointed = |id: &u64| s.doc.assembly.joints.iter().any(|j| !j.suppressed && (j.a.occurrence == *id || j.b.occurrence == *id));
-        if group.iter().flatten().any(jointed) {
-            return false;
-        }
+    if group.iter().filter_map(|placement| placement.last()).any(apart) {
         app.viewport.occurrence_held = true;
         return true;
     }

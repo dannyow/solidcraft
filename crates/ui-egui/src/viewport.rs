@@ -555,7 +555,8 @@ pub struct ViewportState {
     pub(crate) joint_motions: Option<joint_motions::DragMotions>,
     /// A free part being dragged to a new place (#2804).
     pub(crate) occurrence_drag: Option<crate::occurrence_drag::Drag>,
-    /// A press on a free part shown in an exploded view, held until release: nothing moves.
+    /// A press on a free part, or a chain joined to nothing fixed, that a shown exploded view moves:
+    /// held until release, nothing moves.
     pub(crate) occurrence_held: bool,
     /// Extrude by pulling a face or profile.
     pub(crate) drag_extrude: crate::drag_extrude::State,

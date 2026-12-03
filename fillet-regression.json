@@ -1,0 +1,17 @@
+{"commands": [
+{"command": "sketch.create", "params": {"plane": "XZ", "name": "FrontS"}},
+{"command": "sketch.line", "params": {"points": [[34, 12], [39, -6], [32, -42], [29, -125], [47, -229], [-34, 12], [34, 12]]}},
+{"command": "sketch.fillet", "params": {"point": "l1.end", "radius": 12}},
+{"command": "sketch.fillet", "params": {"point": "l2.end", "radius": 80}},
+{"command": "sketch.finish", "params": {}},
+{"command": "solid.extrude", "params": {"sketch": "FrontS", "distance": 120, "direction": "symmetric", "operation": "new_body", "body_name": "Front"}},
+{"command": "sketch.create", "params": {"plane": "YZ", "name": "SideS"}},
+{"command": "sketch.line", "params": {"points": [[-27, -12], [22.5, 125], [21, 85], [24, 42], [31, 6], [27, -12], [-27, -12]]}},
+{"command": "sketch.fillet", "params": {"point": "l2.end", "radius": 100}},
+{"command": "sketch.fillet", "params": {"point": "l3.end", "radius": 60}},
+{"command": "sketch.fillet", "params": {"point": "l4.end", "radius": 12}},
+{"command": "sketch.finish", "params": {}},
+{"command": "solid.extrude", "params": {"sketch": "SideS", "distance": 120, "direction": "symmetric", "operation": "new_body", "body_name": "Side"}},
+{"command": "solid.combine", "params": {"target": "Front", "tools": ["Side"], "operation": "intersect"}},
+{"command": "solid.fillet", "params": {"edges": [[30.6, 21.2, 85]], "radius": 2.0}}
+]}

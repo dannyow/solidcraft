@@ -405,13 +405,14 @@ fn solution(s: &Session, held: &joints::Held, analysis: joints::Analysis) -> joi
 /// Solves the joints with `held` kept, with the report `analysis` asks for, and moves the design
 /// to the solution. The design and its revision change only when something moved.
 /// Applies the solve. A part it moves loses its move not captured, which would hide where the
-/// joints put it; an exploded view's placement stays shown.
+/// joints put it; an exploded view shown is shown again where the joints put its parts.
 fn resolve_with_analysis(s: &mut Session, held: &joints::Held, analysis: joints::Analysis, adjust_base: bool) -> joints::Solution {
     let sol = solution(s, held, analysis);
     // `placed`: the copies flexible occurrences of linked subassemblies have of their parts.
     if !sol.world.is_empty() || !sol.placed.is_empty() {
         let mut next = (*s.doc).clone();
         if next.apply_joint_solution(&sol) {
+            let view = super::motion::shown_view(s);
             let mut moved = BTreeSet::new();
             for (n, o) in next.occurrences.iter_mut().zip(&s.doc.occurrences) {
                 if n.id == o.id && n.transform != o.transform {
@@ -426,6 +427,9 @@ fn resolve_with_analysis(s: &mut Session, held: &joints::Held, analysis: joints:
             }
             *s.doc_mut() = next;
             s.revision += 1;
+            if let Some(view) = &view {
+                super::motion::reshow(s, view);
+            }
             let exploded = &s.exploded;
             s.pending_moves.retain(|id, m| !moved.contains(id) || exploded.get(id) == Some(m));
             s.pending_move_records.retain(|r| !moved.contains(&r.occurrence));

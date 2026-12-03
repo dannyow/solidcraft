@@ -1968,6 +1968,7 @@ fn explode_show(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("view").is_none_or(|v| v.is_null() || v.as_str().is_some_and(|x| x.eq_ignore_ascii_case("none"))) {
         s.clear_pending_moves();
         s.exploded.clear();
+        s.exploded_view = None;
         s.revision += 1;
         return typed_reply(cmd, ExplodeShown { view: None, name: None, param_warnings: Vec::new() });
     }
@@ -1979,6 +1980,7 @@ fn explode_show(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Shown only: `exploded` marks these as the view's, so the design's placements leave them out.
     s.exploded.clone_from(&moves);
+    s.exploded_view = Some(v.id);
     s.pending_moves = moves;
     s.pending_move_records.clear();
     s.revision += 1;
@@ -1989,6 +1991,30 @@ fn explode_show(s: &mut Session, p: &Value) -> Result<Value> {
 /// occurrences only while it is shown: not a move to capture or save (#9736).
 pub(crate) fn shows_exploded_view(s: &Session) -> bool {
     s.doc.assembly.exploded.iter().any(|v| exploded_at(&explode_moves(s, v), 1.0) == s.pending_moves)
+}
+
+/// The exploded view `Session::exploded` shows, while it shows one.
+pub(crate) fn shown_view(s: &Session) -> Option<ExplodedView> {
+    let id = s.exploded_view.filter(|_| !s.exploded.is_empty())?;
+    s.doc.assembly.exploded.iter().find(|v| v.id == id).cloned()
+}
+
+/// Show `view` again on the design as it is now, after a joint solve moved parts it moves: each
+/// placement the design's plus the view's offset, so a part turned by its joints is drawn turned
+/// and still apart (#25873). A part's own move not captured yet stays.
+pub(crate) fn reshow(s: &mut Session, view: &ExplodedView) {
+    let next = exploded_at(&explode_moves(s, view), 1.0);
+    if !next.values().all(solidcraft_doc::is_placement) {
+        return;
+    }
+    for (id, was) in std::mem::replace(&mut s.exploded, next) {
+        if s.pending_moves.get(&id) == Some(&was) {
+            match s.exploded.get(&id) {
+                Some(m) => s.pending_moves.insert(id, *m),
+                None => s.pending_moves.remove(&id),
+            };
+        }
+    }
 }
 
 /// What exploded view `v` moves: (occurrence, its placement, the translation the view adds). Moves

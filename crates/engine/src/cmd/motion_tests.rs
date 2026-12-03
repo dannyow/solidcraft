@@ -978,6 +978,28 @@ fn an_exploded_part_inside_a_turned_component_moves_the_way_given() {
     assert!(centre(&mut s).dist(placed) < 1e-6, "assembled again");
 }
 
+/// #25873: a joint driven with an exploded view shown moves the part it moves where the view
+/// shows it, still apart by the view's offset, and the view stays the view's (no move to capture).
+/// Undo puts the shown placements back with the design's.
+#[test]
+fn a_part_driven_under_an_exploded_view_is_shown_where_its_joint_puts_it() {
+    let mut s = hinged_plates(180.0);
+    let lid = occ(&s, "Lid");
+    run(&mut s, "explode.create", json!({"name": "Up", "moves": [{"occurrence": lid, "translate": [0, 0, 50]}]}));
+    run(&mut s, "explode.show", json!({"view": "Up"}));
+    let shown = s.pending_moves.clone();
+    run(&mut s, "joint.drive", json!({"joint": "Hinge", "value": 90.0}));
+    let design = s.doc.occurrences.iter().find(|o| o.id == lid).map(|o| o.transform).unwrap_or_default();
+    let drawn = s.pending_moves.get(&lid).copied().unwrap_or_default();
+    assert_ne!(drawn, shown[&lid], "the lid is drawn turned");
+    let offset = |m: &solidcraft_doc::Mat| solidcraft_doc::apply_point(m, Vec3::ZERO);
+    assert!((offset(&drawn) - offset(&design)).dist(Vec3::new(0.0, 0.0, 50.0)) < 1e-9, "and 50 mm up: {drawn:?} {design:?}");
+    assert_eq!(s.exploded, s.pending_moves, "the view's placements, nothing to capture");
+    assert!(s.uncaptured_moves().is_empty());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((&s.pending_moves, &s.exploded), (&shown, &shown), "undo puts both back");
+}
+
 /// #9142: on a part of plain bodies (the sample plate) Exploded View opened its dialog and failed
 /// on OK ("an exploded view needs two or more occurrences"). It is greyed out instead, saying why,
 /// until the design has two components to pull apart.

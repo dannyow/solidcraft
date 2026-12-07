@@ -458,7 +458,7 @@ impl Writer<'_> {
             return;
         }
         let _ = write!(self.out, "<g data-mesh=\"{triangles}\">");
-        for tri in m.indices.chunks_exact(3) {
+        for tri in m.indices.as_chunks::<3>().0 {
             let pts: Option<Vec<&egui::epaint::Vertex>> = tri.iter().map(|&i| m.vertices.get(i as usize)).collect();
             let Some(pts) = pts else { continue };
             let Some(c) = pts.first().map(|v| v.color) else { continue };

@@ -2564,6 +2564,7 @@ fn outcome_value(outcome: Outcome) -> Value {
         Outcome::Done(v) => v,
         Outcome::Screenshot { .. } => background_screenshot_refusal(),
         Outcome::Deferred => json!({"ok": false, "error": "deferred requests require the window thread"}),
+        Outcome::ExportSvg { .. } => json!({"ok": false, "error": "ui.export_svg requires the design tab to be active"}),
     }
 }
 
@@ -6400,7 +6401,7 @@ pub(crate) mod tests {
             match handle(app, &ctx, &req) {
                 Outcome::Done(v) => v,
                 Outcome::Screenshot { path } => json!({"ok": true, "screenshot": path}),
-                Outcome::Deferred => Value::Null,
+                Outcome::Deferred | Outcome::ExportSvg { .. } => Value::Null,
             }
         };
 

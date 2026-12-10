@@ -130,7 +130,11 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     match id {
         "gear.insert" => Some((Kind::Gear(Gear::new()), vec![])),
         "gear.edit" => {
-            let component = selected(app)?;
+            // The gear its menu named ([`crate::dialogs_part_size::start_on`]), else the selected one.
+            let component = match app.tree.start_part {
+                Some(("gear.edit", component)) => component,
+                _ => selected(app)?,
+            };
             Some((Kind::Gear(Gear::saved(component, app.session.doc.gears.get(&component)?)), vec![]))
         }
         _ => None,
@@ -312,6 +316,35 @@ mod tests {
 
     fn gear(h: &Harness) -> Option<(u64, SpurGear)> {
         h.app.session.doc.gears.iter().next().map(|(c, g)| (*c, g.clone()))
+    }
+
+    /// Edit Gear opened from a gear's menu while a feature editor is still being prepared waits
+    /// for it, then opens on that gear; the Browser's picks are not used for it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn edit_gear_from_a_menu_opens_after_a_feature_editor_is_prepared() {
+        let mut h = Harness::new();
+        h.app.start("gear.insert");
+        h.frames(3);
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.settle();
+        let (component, _) = gear(&h).expect("a gear");
+        let sketch = h.app.run("sketch.create", json!({"plane": "XY"})).unwrap()["sketch"].as_u64().unwrap();
+        h.app.run("sketch.rectangle.two_point", json!({"p0": [60, 60], "p1": [65, 65]})).unwrap();
+        h.app.run("sketch.finish", json!({})).unwrap();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [80, 0, 0]})).unwrap();
+        let boxed = h.app.session.doc.features.last().map(|f| f.id).unwrap();
+        h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+        h.app.edit_sketch(sketch);
+        h.app.edit_feature(boxed);
+        assert!(h.app.pending_feature_edit.is_some(), "the box's editor is being prepared");
+        open(&mut h.app, component);
+        assert_eq!(h.app.pending_feature_edit.as_ref().and_then(|p| p.next_command()), Some("gear.edit"), "Edit Gear waits for it");
+        assert!(h.app.tree.picked_components.is_empty());
+        crate::dialogs_part_size::tests::frames_until_the_form_opens(&mut h);
+        let Some(Kind::Gear(g)) = h.app.dialog.as_ref().map(|d| d.kind.clone()) else { panic!("no gear form: {:?}", h.app.status) };
+        assert_eq!(g.component, Some(component));
+        assert!(h.app.tree.start_part.is_none());
     }
 
     /// The Insert Gear form builds a gear from the values set in it, in one undo step.

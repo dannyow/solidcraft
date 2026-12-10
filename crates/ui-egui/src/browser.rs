@@ -403,9 +403,10 @@ pub struct TreeState {
     pub(crate) links: crate::browser_links::LinkBadges,
     /// Components picked in the tree (they have no viewport selection).
     pub picked_components: Vec<u64>,
-    /// A component picked only so a form started from a menu finds it
-    /// ([`crate::dialogs_part_size::settle_start_pick`]).
-    pub(crate) start_pick: Option<u64>,
+    /// The part a form started from its menu opens on (Change Part Size, Edit Gear), with the
+    /// command, until that start has run ([`crate::dialogs_part_size::start_on`]). Its own field,
+    /// so the start never borrows the Browser's picks.
+    pub(crate) start_part: Option<(&'static str, u64)>,
     /// The last folder label clicked, for V; independent of the geometry selection.
     picked_folder: Option<FolderPick>,
     /// The saved view whose row was clicked last, for F2; it lasts as a folder pick does.

@@ -181,7 +181,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     if id != "parts.resize" {
         return None;
     }
-    Some((Kind::PartSize(Resize::new(app, selected_component(app)?)?), vec![]))
+    Some((Kind::PartSize(Resize::new(app, start_component(app)?)?), vec![]))
 }
 
 /// Change Part Size has no standard part to work on: say what it takes, not the command's
@@ -201,28 +201,34 @@ pub fn open(app: &mut SolveApp, component: u64) {
     start_on(app, component, "parts.resize");
 }
 
-/// Start `command` on `component` picked in the Browser, the pick the start reads. The pick is
-/// dropped once the start has read it ([`settle_start_pick`]).
-pub(crate) fn start_on(app: &mut SolveApp, component: u64, command: &str) {
-    app.tree.picked_components = vec![component];
-    app.tree.start_pick = Some(component);
+/// Start `command` on `component`, the part its menu was opened on. The start reads the part
+/// from [`crate::browser::TreeState::start_part`], never from the Browser's picks, so what the
+/// user picked stays as it was and no pick is left behind for the next Delete. The field is
+/// dropped once no start of `command` waits for it ([`settle_start_part`]).
+pub(crate) fn start_on(app: &mut SolveApp, component: u64, command: &'static str) {
+    app.tree.start_part = Some((command, component));
     app.start(command);
-    settle_start_pick(app);
+    settle_start_part(app);
 }
 
-/// Drop the pick [`start_on`] made, once no start waits to read it: the start that read it keeps
-/// its part in the form. Left behind, it was a pick no Browser row shows (a placed part has no
-/// component row), and the next Delete of a multi-selection took the part with it. A start can
-/// wait for a feature editor's preparation or a sketch's rebuild; it is checked every frame.
-pub(crate) fn settle_start_pick(app: &mut SolveApp) {
-    let Some(component) = app.tree.start_pick else { return };
-    let waiting = app.start_after_roll.is_some() || app.pending_feature_edit.as_ref().is_some_and(|p| p.starts_next());
-    if waiting {
-        return;
+/// Drop [`crate::browser::TreeState::start_part`] once its command no longer waits to start: it
+/// can wait for a feature editor's preparation or a sketch's rebuild, and another command
+/// started meanwhile takes its place. Checked after [`start_on`] and every frame.
+pub(crate) fn settle_start_part(app: &mut SolveApp) {
+    let Some((command, _)) = app.tree.start_part else { return };
+    let waiting = app.start_after_roll.as_ref().is_some_and(|(id, _)| id == command)
+        || app.pending_feature_edit.as_ref().is_some_and(|p| p.next_command() == Some(command));
+    if !waiting {
+        app.tree.start_part = None;
     }
-    app.tree.start_pick = None;
-    if app.tree.picked_components == [component] {
-        app.tree.picked_components.clear();
+}
+
+/// The part Change Part Size opens on: the one its menu named, else the one the selection or
+/// the Browser stands for.
+fn start_component(app: &SolveApp) -> Option<u64> {
+    match app.tree.start_part {
+        Some(("parts.resize", component)) => Some(component),
+        _ => selected_component(app),
     }
 }
 
@@ -283,7 +289,7 @@ pub fn commands(app: &SolveApp, k: &Resize) -> Result<Vec<(String, Value)>, Stri
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::context_menu::{self, Target};
     use cad_values::Vec3;
@@ -553,35 +559,84 @@ mod tests {
         assert_eq!(editor(&app).component, id);
     }
 
-    /// Opened from a part's menu while a sketch is open, Change Part Size waits for the sketch's
-    /// rebuild before its form opens. The pick that tells the start which part stays until then,
-    /// and goes once the form holds the part.
+    /// A design whose first sketch has a box after it, and a hex nut. Editing that sketch and
+    /// then starting a form makes the start wait for the sketch's rebuild.
     #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn part_size_from_a_menu_opens_after_a_deferred_start_and_leaves_no_pick() {
+    fn sketch_with_later_box_and_nut() -> (crate::scenario::Harness, u64, u64, u64) {
         let mut h = crate::scenario::Harness::new();
         let sketch = h.app.run("sketch.create", json!({"plane": "XY"})).unwrap()["sketch"].as_u64().unwrap();
         h.app.run("sketch.rectangle.two_point", json!({"p0": [-20, -20], "p1": [-15, -15]})).unwrap();
         h.app.run("sketch.finish", json!({})).unwrap();
-        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let made = h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let boxed = made["feature"].as_u64().unwrap_or_else(|| h.app.session.doc.features.last().map(|f| f.id).unwrap());
         let nut = h.app.run("parts.insert", json!({"family": "hex_nut", "size": "M6", "point": [40, 0, 0]})).unwrap()["component"].as_u64().unwrap();
-        // Back into the first sketch, with features after it: finishing it rebuilds them.
+        h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+        (h, sketch, boxed, nut)
+    }
+
+    /// Frames until the form opens, each finishing the sketch refresh and the feature editor's
+    /// preparation it waits for first, so the test waits on the work, not the clock.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn frames_until_the_form_opens(h: &mut crate::scenario::Harness) {
+        for _ in 0..20 {
+            if h.app.dialog.is_some() {
+                return;
+            }
+            if let Some(pending) = h.app.pending_feature_edit.as_mut() {
+                pending.wait_for_test();
+            }
+            h.frames_after_sketch_refresh(1);
+        }
+    }
+
+    /// Opened from a part's menu while a sketch is open, Change Part Size waits for the sketch's
+    /// rebuild before its form opens. The part waits with the start in its own field: the
+    /// Browser's picks are never touched, so nothing the user can Delete holds the part, and Esc
+    /// meanwhile leaves the waiting start to open, as it does for any start waiting there.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn part_size_from_a_menu_opens_after_a_deferred_start_and_leaves_no_pick() {
+        let (mut h, sketch, _, nut) = sketch_with_later_box_and_nut();
         h.app.edit_sketch(sketch);
         h.app.run("sketch.rectangle.two_point", json!({"p0": [-30, -30], "p1": [-25, -25]})).unwrap();
-        h.app.apply_off_thread = Some(std::time::Duration::ZERO);
         open(&mut h.app, nut);
         assert!(h.app.start_after_roll.is_some(), "the start waits for the sketch");
-        assert_eq!(h.app.tree.picked_components, [nut], "the waiting start still finds its part");
-        for _ in 0..300 {
-            if h.app.dialog.is_some() && h.app.start_after_roll.is_none() {
-                break;
-            }
-            h.frames(1);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        assert_eq!(h.app.tree.start_part, Some(("parts.resize", nut)));
+        assert!(h.app.tree.picked_components.is_empty(), "no Browser pick holds the part while it waits");
+        h.step(&json!({"key": "Escape"})).unwrap();
+        frames_until_the_form_opens(&mut h);
         assert_eq!(editor(&h.app).component, nut, "{:?}", h.app.status);
-        h.frames(1);
-        assert!(h.app.tree.picked_components.is_empty() && h.app.tree.start_pick.is_none(), "no pick outlives the start");
+        assert!(h.app.tree.picked_components.is_empty() && h.app.tree.start_part.is_none(), "nothing outlives the start");
+    }
+
+    /// Opened while a feature editor is still being prepared, Change Part Size waits for that
+    /// preparation, then opens on the part its menu named.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn part_size_from_a_menu_opens_after_a_feature_editor_is_prepared() {
+        let (mut h, sketch, boxed, nut) = sketch_with_later_box_and_nut();
+        h.app.edit_sketch(sketch);
+        h.app.edit_feature(boxed);
+        assert!(h.app.pending_feature_edit.is_some(), "the box's editor is being prepared");
+        open(&mut h.app, nut);
+        assert_eq!(h.app.pending_feature_edit.as_ref().and_then(|p| p.next_command()), Some("parts.resize"), "the start waits for it");
+        assert_eq!(h.app.tree.start_part, Some(("parts.resize", nut)));
+        assert!(h.app.tree.picked_components.is_empty());
+        frames_until_the_form_opens(&mut h);
+        assert_eq!(editor(&h.app).component, nut, "{:?}", h.app.status);
+        assert!(h.app.tree.start_part.is_none());
+    }
+
+    /// A part the user picked before choosing Change Part Size (the first click of a double-click
+    /// on its row) stays picked: the start does not use the Browser's picks.
+    #[test]
+    fn part_size_from_a_menu_keeps_what_the_user_picked() {
+        let (mut app, id) = part("hex_nut", "M5", None);
+        app.tree.picked_components = vec![id];
+        open(&mut app, id);
+        assert_eq!(editor(&app).component, id);
+        assert_eq!(app.tree.picked_components, [id], "the row keeps its highlight");
+        assert!(app.tree.start_part.is_none());
     }
 
     #[test]

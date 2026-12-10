@@ -29,9 +29,20 @@ impl PendingFeatureEdit {
         self.feature.is_some()
     }
 
-    /// Whether a command waits for this preparation to end before it starts.
-    pub(crate) fn starts_next(&self) -> bool {
-        self.next_command.is_some()
+    /// The command that waits for this preparation to end before it starts.
+    pub(crate) fn next_command(&self) -> Option<&str> {
+        self.next_command.as_deref()
+    }
+
+    /// Block until the preparation has its result, so a test waits on the work rather than the
+    /// clock; the next poll then finds it ready.
+    #[cfg(test)]
+    pub(crate) fn wait_for_test(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Ok(result) = self.done.recv() {
+            let _ = tx.send(result);
+        }
+        self.done = rx;
     }
 
     pub(crate) fn then_start(&mut self, command: &str) {

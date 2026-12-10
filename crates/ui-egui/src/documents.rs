@@ -222,6 +222,7 @@ struct Picks {
     canvases: Vec<u64>,
     joints: Vec<u64>,
     timeline_groups: Vec<u64>,
+    start_part: Option<(&'static str, u64)>,
 }
 
 impl DocSlot {
@@ -639,6 +640,7 @@ fn take_view(app: &mut SolveApp) -> DocView {
             canvases: std::mem::take(&mut app.tree.picked_canvases),
             joints: std::mem::take(&mut app.tree.picked_joints),
             timeline_groups: std::mem::take(&mut app.tree.picked_timeline_groups),
+            start_part: app.tree.start_part.take(),
         },
     }
 }
@@ -660,6 +662,7 @@ fn put_view(app: &mut SolveApp, v: DocView) {
     app.tree.picked_canvases = v.picks.canvases;
     app.tree.picked_joints = v.picks.joints;
     app.tree.picked_timeline_groups = v.picks.timeline_groups;
+    app.tree.start_part = v.picks.start_part;
     crate::edit_clipboard::drop_stale(app);
 }
 
@@ -825,6 +828,7 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot, presenting: bool) -> DocSlot {
     // The outgoing design's Browser picks went with its view, so Copy and Delete never act on
     // them here. Shown as a tab, a design starts with nothing picked; drawn for its own view
     // window (`presenting`), it keeps its picks, and so does the design shown in the main window.
+    // A part a menu's form waits to open on stays with its design, so that start still opens.
     if !presenting {
         app.tree.clear_object_picks();
         app.tree.picked_timeline_groups.clear();

@@ -980,9 +980,15 @@ fn same_program(command: &str, spec: &str) -> bool {
 }
 
 fn resolve_in(detected: Vec<Slicer>, chosen: &[String], spec: &str) -> Option<Slicer> {
+    // The id or name exactly as `file.slicers` lists it: two installs whose names differ only in
+    // what `normalize` drops ("PrusaSlicer (/Applications)", "PrusaSlicer (~/Applications)") are
+    // each reached by their own name.
+    if let Some(i) = detected.iter().position(|d| d.id == spec || d.name == spec) {
+        return detected.into_iter().nth(i);
+    }
     let wanted = normalize(spec);
     let named = |s: &Slicer| normalize(&s.name) == wanted;
-    // An exact id or name first; else the slicer without saying which install: the first one.
+    // An id or name written another way; else the slicer without saying which install: the first one.
     let plain = |d: &Slicer| normalize(d.base_id()) == wanted || known_by_id(d.base_id()).is_some_and(|k| normalize(k.name) == wanted);
     if !wanted.is_empty()
         && let Some(i) = detected.iter().position(|d| normalize(&d.id) == wanted || named(d)).or_else(|| detected.iter().position(plain))
@@ -2045,6 +2051,77 @@ mod tests {
         std::fs::create_dir_all(apps.join("Vendor")).unwrap();
         symlink(&outside, apps.join("Vendor/PrusaSlicer.app")).unwrap();
         assert_eq!(found(&apps), one("PrusaSlicer", &apps.join("Vendor/PrusaSlicer.app")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Note 274: names that `normalize` makes alike ("PrusaSlicer (/Applications)" and
+    /// "PrusaSlicer (~/Applications)", folders "Prusa Slicer" and "prusa-slicer") each reach their own
+    /// install, and so does every id.
+    #[test]
+    fn every_listed_install_is_reached_by_the_name_it_is_listed_under() {
+        let app = |p: &str| Slicer {
+            id: "prusa".into(),
+            name: "PrusaSlicer".into(),
+            command: vec!["open".into(), "-a".into(), p.into()],
+            icon: None,
+            prusa_major: None,
+        };
+        let mut list = vec![app("/Applications/PrusaSlicer.app"), app("/Users/me/Applications/PrusaSlicer.app")];
+        list[1].id = "prusa#prusaslicer-2".into();
+        tell_apart_in(&mut list, Some(Path::new("/Users/me")));
+        let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["PrusaSlicer (/Applications)", "PrusaSlicer (~/Applications)"]);
+        let reached = |list: &[Slicer], spec: &str| resolve_in(list.to_vec(), &[], spec).map(|s| s.command[2].clone());
+        for s in &list {
+            assert_eq!(reached(&list, &s.name).as_deref(), Some(s.command[2].as_str()), "by name {}", s.name);
+            assert_eq!(reached(&list, &s.id).as_deref(), Some(s.command[2].as_str()), "by id {}", s.id);
+        }
+        // Found by detection: two folders whose names differ only in a space and a hyphen.
+        let root = scratch("mac-alike");
+        let apps = root.join("Applications");
+        for dir in ["Prusa Slicer", "prusa-slicer"] {
+            bundle(&apps.join(dir).join("PrusaSlicer.app"), "PrusaSlicer PrusaSlicer-2.9.7", "PrusaSlicer-2.9.7");
+        }
+        let found = detect_in(&Env { app_dirs: vec![apps], ..Env::default() });
+        let mut names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["PrusaSlicer (Prusa Slicer)", "PrusaSlicer (prusa-slicer)"]);
+        for s in &found {
+            assert_eq!(reached(&found, &s.name).as_deref(), Some(s.command[2].as_str()), "by name {}", s.name);
+        }
+        // Written another way, a name still reaches an install: the first that matches.
+        assert_eq!(reached(&found, "prusaslicer (prusa slicer)").as_deref(), Some(found[0].command[2].as_str()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Two bundles of one slicer, one at the top of the application folder and one a folder down,
+    /// with a link to the top one in a third folder: two installs, each with its own id and name,
+    /// each reached by both (a review once cleared "`add` dedups by `install_key`, so nested and top
+    /// bundles never collide" without a test).
+    #[cfg(unix)]
+    #[test]
+    fn nested_and_top_bundles_are_two_installs_each_reached_by_its_own_id_and_name() {
+        let root = scratch("mac-top-nested");
+        let apps = root.join("Applications");
+        let (top, nested) = (apps.join("PrusaSlicer.app"), apps.join("Vendor/PrusaSlicer.app"));
+        for app in [&top, &nested] {
+            bundle(app, "PrusaSlicer PrusaSlicer-2.9.7", "PrusaSlicer-2.9.7");
+        }
+        std::fs::create_dir_all(apps.join("Other")).unwrap();
+        std::os::unix::fs::symlink(&top, apps.join("Other/PrusaSlicer.app")).unwrap();
+        let found = detect_in(&Env { app_dirs: vec![apps], ..Env::default() });
+        // The link and the top bundle are one install, listed under the path that sorts first.
+        let real = |p: &str| std::fs::canonicalize(p).unwrap();
+        let mut bundles: Vec<PathBuf> = found.iter().map(|s| real(&s.command[2])).collect();
+        bundles.sort_unstable();
+        assert_eq!(bundles, [real(top.to_str().unwrap()), real(nested.to_str().unwrap())], "{found:?}");
+        assert_ne!(found[0].id, found[1].id);
+        assert_ne!(normalize(&found[0].name), normalize(&found[1].name), "{found:?}");
+        for s in &found {
+            for spec in [&s.id, &s.name] {
+                assert_eq!(resolve_in(found.clone(), &[], spec).map(|r| r.command[2].clone()).as_deref(), Some(s.command[2].as_str()), "{spec}");
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

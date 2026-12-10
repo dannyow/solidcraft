@@ -2988,6 +2988,62 @@ fn browser_body_delete_takes_the_selection_as_the_del_key_does() {
     assert_eq!(delete.params.as_ref().unwrap()["all_bodies"], json!(true));
 }
 
+/// #29449: a canvas or a joint picked in the Browser beside one selected body counts as part of
+/// the selection: Delete on the body sends what the Del key sends and deletes both.
+#[test]
+fn browser_body_delete_takes_a_picked_canvas_or_joint_with_it() {
+    let (mut h, _) = bodies_and_sketch();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(2u32.to_be_bytes());
+    png.extend(2u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let data = crate::scenario::image_file(&png);
+    let canvas = h.app.run("canvas.insert", json!({"path": data, "plane": "XY", "width": 40})).unwrap()["canvas"].as_u64().unwrap();
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}]})).unwrap();
+    h.app.tree.picked_canvases = vec![canvas];
+    delete_from_menu(&mut h, &Target::Body { name: "One".into() });
+    assert_eq!(shown_bodies(&h.app, &["One", "Two"]), ["Two"], "{:?}", h.app.status);
+    assert!(h.app.session.doc.canvases.is_empty(), "the picked canvas goes with the body");
+    // A picked joint: the menu's Delete sends it as the Del key does.
+    let (mut h, _) = bodies_and_sketch();
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}]})).unwrap();
+    h.app.tree.picked_joints = vec![7];
+    let delete = find(&context_menu::items(&h.app, &Target::Body { name: "One".into() }), "Delete");
+    assert_eq!(delete.params, Some(crate::delete::selection_params(&h.app)));
+}
+
+/// #29449: with a body and a sketch selected, Delete on the sketch's Browser row deletes both, as
+/// Delete on the body's row and the Del key do.
+#[test]
+fn browser_sketch_delete_takes_selected_bodies_with_it() {
+    let (mut h, sketch) = bodies_and_sketch();
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}, {"type": "feature", "id": sketch}]})).unwrap();
+    let delete = find(&context_menu::items(&h.app, &Target::Sketch { id: sketch }), "Delete");
+    assert_eq!(delete.params, Some(crate::delete::selection_params(&h.app)));
+    delete_from_menu(&mut h, &Target::Sketch { id: sketch });
+    assert!(!h.app.session.doc.features.iter().any(|f| f.id == sketch), "{:?}", h.app.status);
+    assert_eq!(shown_bodies(&h.app, &["One", "Two"]), ["Two"], "the selected body goes with the sketch");
+    // A feature's row the same way: the box that makes One, with body Two selected.
+    let (mut h, sketch) = bodies_and_sketch();
+    let boxes: Vec<u64> = h.app.session.doc.features.iter().filter(|f| f.id != sketch).map(|f| f.id).collect();
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "Two"}, {"type": "feature", "id": boxes[0]}]})).unwrap();
+    delete_from_menu(&mut h, &Target::Feature { id: boxes[0] });
+    assert_eq!(shown_bodies(&h.app, &["One", "Two", "Other"]), ["Other"], "{:?}", h.app.status);
+    // Features alone keep their own Delete, labelled with how many; a row outside the selection
+    // deletes only itself.
+    let (mut h, sketch) = bodies_and_sketch();
+    let boxes: Vec<u64> = h.app.session.doc.features.iter().filter(|f| f.id != sketch).map(|f| f.id).collect();
+    h.app.run("select.set", json!({"items": [{"type": "feature", "id": boxes[0]}, {"type": "feature", "id": sketch}]})).unwrap();
+    let features = json!({"items": [{"type": "feature", "id": boxes[0]}, {"type": "feature", "id": sketch}]});
+    for row in [Target::Sketch { id: sketch }, Target::Feature { id: boxes[0] }] {
+        let delete = find(&context_menu::items(&h.app, &row), &crate::timeline::delete_label(2));
+        assert_eq!(delete.params, Some(features.clone()), "{row:?}");
+    }
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}, {"type": "feature", "id": sketch}]})).unwrap();
+    let delete = find(&context_menu::items(&h.app, &Target::Feature { id: boxes[1] }), "Delete");
+    assert_eq!(delete.params, Some(json!({"items": [{"type": "feature", "id": boxes[1]}]})));
+}
+
 /// #29449: Remove on a selected Browser body removes every selected body that is not locked, in
 /// one step; a row outside the selection removes only itself.
 #[test]

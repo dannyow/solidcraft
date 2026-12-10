@@ -1101,6 +1101,7 @@ fn feature_items(app: &SolveApp, id: u64) -> Vec<Item> {
     let sketch = feature.and_then(|f| crate::timeline::TimelineKind::of(&f.kind).profile_sketch());
     let suppressed = feature.is_some_and(|f| f.suppressed);
     let targets = crate::timeline::menu_targets(app, id);
+    let mixed = in_mixed_selection(app, id);
     let rule = crate::timeline::menu_rule(app, id);
     let is_construction = feature.is_some_and(|f| f.kind.is_construction());
     let visible = feature.is_some_and(|f| !app.session.visibility.hidden_origin.contains(&f.name));
@@ -1135,7 +1136,7 @@ fn feature_items(app: &SolveApp, id: u64) -> Vec<Item> {
         act("ui.copy", "Copy", "copy").key(&crate::ui_kit::chord_label("Ctrl+C")).on(exists && crate::edit_clipboard::something_to_copy(app)),
         // The selected features when the row is among them, as Copy and Cut and both History
         // layouts' Delete act on (#5005).
-        act("ui.delete", &crate::timeline::delete_label(targets.len()), "delete")
+        act("ui.delete", &crate::timeline::delete_label(if mixed { 1 } else { targets.len() }), "delete")
             .key("Del")
             .with(json!({"items": targets.iter().map(|id| json!({"type": "feature", "id": id})).collect::<Vec<_>>()}))
             .on(exists),
@@ -1156,6 +1157,9 @@ fn feature_items(app: &SolveApp, id: u64) -> Vec<Item> {
                 .with(json!({ "features": targets, "parent": parent }))
                 .on(exists && app.session.group_refusal(&targets, parent).is_none()),
         );
+    }
+    if mixed {
+        delete_selected(app, &mut items);
     }
     items
 }
@@ -1541,9 +1545,12 @@ fn construction_feature(app: &SolveApp, name: &str) -> Option<u64> {
 
 /// Delete on a Browser row that is part of a selection of more than one acts on the selection,
 /// with the parameters the Del key sends (#29449): locked bodies left out, a whole-body
-/// selection as its scope, picked components as their placements.
+/// selection as its scope, picked components as their placements. Canvases and joints picked
+/// in the Browser count, as the Del key takes them too.
 fn delete_selected(app: &SolveApp, menu: &mut [Item]) {
-    let several = app.session.all_bodies_selected() || app.session.selection.len() + app.tree.picked_components.len() > 1;
+    let tree = &app.tree;
+    let picked = tree.picked_components.len() + tree.picked_canvases.len() + tree.picked_joints.len();
+    let several = app.session.all_bodies_selected() || app.session.selection.len() + picked > 1;
     if !several {
         return;
     }
@@ -1551,6 +1558,19 @@ fn delete_selected(app: &SolveApp, menu: &mut [Item]) {
         item.params = Some(crate::delete::selection_params(app));
         item.enabled = !crate::delete::nothing_to_delete(app);
     }
+}
+
+/// Whether feature `id` is selected beside something that is not a feature: a body, a placement,
+/// or a canvas, joint or component picked in the Browser. Its row's Delete then takes the
+/// selection with [`delete_selected`], as the Del key does (#29449).
+fn in_mixed_selection(app: &SolveApp, id: u64) -> bool {
+    let doc = &app.session.doc;
+    let tree = &app.tree;
+    let others = app.session.selection.iter().any(|sel| crate::timeline::feature_of_sel(doc, sel).is_none())
+        || !tree.picked_canvases.is_empty()
+        || !tree.picked_joints.is_empty()
+        || !tree.picked_components.is_empty();
+    others && crate::timeline::selected_feature_ids(app).contains(&id)
 }
 
 fn body_items(app: &SolveApp, bodies: &[String], browser: bool) -> Vec<Item> {
@@ -1696,13 +1716,16 @@ fn sketch_items(app: &SolveApp, id: u64, in_viewport: bool) -> Vec<Item> {
     let find = if rule.many { json!({ "feature": id, "features": targets }) } else { json!({ "feature": id }) };
     let ink = (in_viewport || app.session.selection.contains(&Sel::Feature { id })) && crate::brush_3d::has_stroke_selection(app);
     let direct = ink && in_viewport && app.session.selection.iter().all(|sel| matches!(sel, Sel::ExternalSketchCurve { .. }));
+    // A Browser row in a selection with more than features in it: Delete takes what the Del key
+    // takes (#29449).
+    let mixed = !in_viewport && in_mixed_selection(app, id);
     // Right-clicking a stroke can reopen its sketch even when other sketches are selected.
     let draw = if in_viewport && app.menu.ink_sketch == Some(id) { ink_item(app, id) } else { rule.one(ink_item(app, id)) };
     let delete = if direct {
         act("ui.delete", "Delete", "delete").key("Del")
     } else {
         // Cut, Copy and Delete act on all the selected sketches.
-        act("ui.delete", &crate::timeline::delete_label(targets.len()), "delete")
+        act("ui.delete", &crate::timeline::delete_label(if mixed { 1 } else { targets.len() }), "delete")
             .key("Del")
             .with(json!({ "items": targets.iter().map(|id| json!({"type": "feature", "id": id})).collect::<Vec<_>>() }))
     };
@@ -1739,6 +1762,9 @@ fn sketch_items(app: &SolveApp, id: u64, in_viewport: bool) -> Vec<Item> {
     items.retain(|item| parts || item.id != "component.move_sketches.to_parts");
     if ink {
         items.splice(0..0, stroke_edit_items(app).into_iter().chain([Item::sep()]));
+    }
+    if mixed {
+        delete_selected(app, &mut items);
     }
     items
 }

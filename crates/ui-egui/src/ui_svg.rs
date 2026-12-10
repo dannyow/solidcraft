@@ -696,7 +696,7 @@ pub(crate) fn export_live(app: &mut SolveApp, ctx: &egui::Context, path: Option<
     let names = Names { rects: crate::scenario::rects(""), handles: crate::scenario::handles("") };
     let meta = Meta {
         version: crate::update::current_version().to_string(),
-        commit: crate::help::COMMIT.to_string(),
+        commit: crate::help::commit().to_string(),
         theme: theme_file.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
         dark: app.ui.dark,
         language: solidcraft_ui_text::language().to_string(),

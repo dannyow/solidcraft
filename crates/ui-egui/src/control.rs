@@ -984,7 +984,7 @@ fn save_off_thread(app: &SolveApp, req: &ControlRequest) -> Option<&'static str>
 pub(crate) fn save_reply(result: Result<Value, String>, level: Option<ParamCheck>) -> Value {
     let mut reply = match wrap(result) {
         Outcome::Done(reply) => reply,
-        Outcome::Screenshot { .. } | Outcome::Deferred => Value::Null,
+        Outcome::Screenshot { .. } | Outcome::Deferred | Outcome::ExportSvg { .. } => Value::Null,
     };
     if let (Some(level), Value::Object(o)) = (level, &mut reply) {
         o.insert("param_check".into(), json!(level.name()));

@@ -29,6 +29,11 @@ impl PendingFeatureEdit {
         self.feature.is_some()
     }
 
+    /// Whether a command waits for this preparation to end before it starts.
+    pub(crate) fn starts_next(&self) -> bool {
+        self.next_command.is_some()
+    }
+
     pub(crate) fn then_start(&mut self, command: &str) {
         self.cancel();
         self.next_command = Some(command.to_owned());

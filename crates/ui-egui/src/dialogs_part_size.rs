@@ -198,12 +198,32 @@ pub fn open(app: &mut SolveApp, component: u64) {
         return;
     }
     app.session.clear_selection();
+    start_on(app, component, "parts.resize");
+}
+
+/// Start `command` on `component` picked in the Browser, the pick the start reads. The pick is
+/// dropped once the start has read it ([`settle_start_pick`]).
+pub(crate) fn start_on(app: &mut SolveApp, component: u64, command: &str) {
     app.tree.picked_components = vec![component];
-    app.start("parts.resize");
-    // The pick only told the start which part: the form keeps it. Left behind, it is a pick no
-    // Browser row shows (a placed part has no component row), and the next Delete of a
-    // multi-selection took the part with it.
-    app.tree.picked_components.clear();
+    app.tree.start_pick = Some(component);
+    app.start(command);
+    settle_start_pick(app);
+}
+
+/// Drop the pick [`start_on`] made, once no start waits to read it: the start that read it keeps
+/// its part in the form. Left behind, it was a pick no Browser row shows (a placed part has no
+/// component row), and the next Delete of a multi-selection took the part with it. A start can
+/// wait for a feature editor's preparation or a sketch's rebuild; it is checked every frame.
+pub(crate) fn settle_start_pick(app: &mut SolveApp) {
+    let Some(component) = app.tree.start_pick else { return };
+    let waiting = app.start_after_roll.is_some() || app.pending_feature_edit.as_ref().is_some_and(|p| p.starts_next());
+    if waiting {
+        return;
+    }
+    app.tree.start_pick = None;
+    if app.tree.picked_components == [component] {
+        app.tree.picked_components.clear();
+    }
 }
 
 pub fn rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Resize) -> bool {
@@ -531,6 +551,37 @@ mod tests {
         app.tree.picked_components = vec![id];
         app.start("parts.resize");
         assert_eq!(editor(&app).component, id);
+    }
+
+    /// Opened from a part's menu while a sketch is open, Change Part Size waits for the sketch's
+    /// rebuild before its form opens. The pick that tells the start which part stays until then,
+    /// and goes once the form holds the part.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn part_size_from_a_menu_opens_after_a_deferred_start_and_leaves_no_pick() {
+        let mut h = crate::scenario::Harness::new();
+        let sketch = h.app.run("sketch.create", json!({"plane": "XY"})).unwrap()["sketch"].as_u64().unwrap();
+        h.app.run("sketch.rectangle.two_point", json!({"p0": [-20, -20], "p1": [-15, -15]})).unwrap();
+        h.app.run("sketch.finish", json!({})).unwrap();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let nut = h.app.run("parts.insert", json!({"family": "hex_nut", "size": "M6", "point": [40, 0, 0]})).unwrap()["component"].as_u64().unwrap();
+        // Back into the first sketch, with features after it: finishing it rebuilds them.
+        h.app.edit_sketch(sketch);
+        h.app.run("sketch.rectangle.two_point", json!({"p0": [-30, -30], "p1": [-25, -25]})).unwrap();
+        h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+        open(&mut h.app, nut);
+        assert!(h.app.start_after_roll.is_some(), "the start waits for the sketch");
+        assert_eq!(h.app.tree.picked_components, [nut], "the waiting start still finds its part");
+        for _ in 0..300 {
+            if h.app.dialog.is_some() && h.app.start_after_roll.is_none() {
+                break;
+            }
+            h.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(editor(&h.app).component, nut, "{:?}", h.app.status);
+        h.frames(1);
+        assert!(h.app.tree.picked_components.is_empty() && h.app.tree.start_pick.is_none(), "no pick outlives the start");
     }
 
     #[test]

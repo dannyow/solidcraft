@@ -6229,6 +6229,7 @@ impl SolveApp {
         scenario::clear_handles();
         self.poll_feature_edit(ui.ctx());
         self.poll_deferred(ui.ctx());
+        dialogs_part_size::settle_start_pick(self);
         self.poll_delete_check(ui.ctx());
         timeline::tick_playback(self, ui.ctx());
         if !self.home.open && view_windows::is_clean(self) {

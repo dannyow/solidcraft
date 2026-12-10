@@ -150,10 +150,7 @@ pub fn of_bodies(app: &SolveApp, bodies: &[String]) -> Option<u64> {
 /// Edit Gear for a component picked in a menu: the form opens on exactly that gear.
 pub fn open(app: &mut SolveApp, component: u64) {
     app.session.selection.clear();
-    app.tree.picked_components = vec![component];
-    app.start("gear.edit");
-    // As Change Part Size: the form keeps the gear, and a pick left behind is one no row shows.
-    app.tree.picked_components.clear();
+    crate::dialogs_part_size::start_on(app, component, "gear.edit");
 }
 
 pub fn command_id(g: &Gear) -> &'static str {

@@ -70,6 +70,11 @@ pub(crate) struct Picked {
     /// chooses the included angle or this silhouette's against the axis (the Dimension tool's
     /// `outline_kind`).
     pub(super) cone: Option<DrawingConeOutline>,
+    /// For a slanted straight edge, the straight lines of its view that meet one of its ends at an
+    /// angle, read once at the click (the Dimension tool's `with_meeting`): what the pointer's side
+    /// measures the edge's angle against (its `meeting_angle`). Empty for any other pick and for a
+    /// hover.
+    pub(super) meeting: Vec<Picked>,
 }
 
 /// What drew a picked line: an edge of the body, or the outline (silhouette) of its curved face, by
@@ -248,6 +253,7 @@ pub(super) fn pick(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw:
             round: None,
             ends: None,
             cone: None,
+            meeting: Vec::new(),
         },
     )))
 }
@@ -271,6 +277,7 @@ pub(super) fn pick_with_flat(app: &mut SolveApp, sheet: u64, point: Vec2, band: 
             round: None,
             ends: None,
             cone: None,
+            meeting: Vec::new(),
         };
         (hit.view, picked)
     }))

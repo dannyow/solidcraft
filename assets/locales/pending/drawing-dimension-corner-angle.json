@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.drawing_dimension_tool.place_corner": "Click the sheet or press Enter to place the dimension. Placed inside a corner this edge makes with another line, it gives the corner's angle."
+  },
+  "ar": {
+    "ui.drawing_dimension_tool.place_corner": "انقر على الورقة أو اضغط Enter لوضع البُعد. إذا وُضع داخل زاوية يصنعها هذا الحد مع خط آخر، فإنه يعطي قياس تلك الزاوية."
+  },
+  "de": {
+    "ui.drawing_dimension_tool.place_corner": "Klicken Sie auf das Blatt oder drücken Sie die Eingabetaste, um das Maß zu platzieren. Innerhalb einer Ecke, die diese Kante mit einer anderen Linie bildet, ergibt es den Winkel der Ecke."
+  },
+  "he": {
+    "ui.drawing_dimension_tool.place_corner": "לחצו על הגיליון או הקישו Enter כדי למקם את המידה. כשהיא ממוקמת בתוך פינה שהקצה הזה יוצר עם קו אחר, היא נותנת את זווית הפינה."
+  },
+  "ja": {
+    "ui.drawing_dimension_tool.place_corner": "シートをクリックするか Enter を押して寸法を配置します。このエッジが別の線と作るコーナーの内側に置くと、そのコーナーの角度になります。"
+  },
+  "ko": {
+    "ui.drawing_dimension_tool.place_corner": "시트를 클릭하거나 Enter를 눌러 치수를 배치하세요. 이 모서리가 다른 선과 만드는 코너 안쪽에 두면 그 코너의 각도가 됩니다."
+  },
+  "vi": {
+    "ui.drawing_dimension_tool.place_corner": "Bấm vào tờ bản vẽ hoặc nhấn Enter để đặt kích thước. Đặt bên trong góc mà cạnh này tạo với một đường khác thì sẽ được số đo của góc đó."
+  },
+  "zh": {
+    "ui.drawing_dimension_tool.place_corner": "点击图纸或按 Enter 以放置尺寸。放在此边与另一条线构成的角内，即标注该角的角度。"
+  }
+}

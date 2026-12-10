@@ -217,8 +217,8 @@ const PART_STARTS: [&str; 2] = ["parts.resize", "gear.edit"];
 /// for a feature editor, a sketch's rebuild or the Capture Position question. A start that
 /// resumes after such a wait keeps the part it settled. Any other start, from the ribbon, a key
 /// or the command search, takes the part the selection or the Browser stands for now, and
-/// replaces a start of the same command still waiting. A start that finds no part asks for one
-/// and replaces nothing: a start still waiting keeps its part and opens on it.
+/// replaces a start of the same command still waiting. A start that finds no part leaves the
+/// field as it is while a start waits, so that start keeps its part and opens on it.
 pub(crate) fn begin_start(app: &mut SolveApp, id: &str) {
     let Some(command) = PART_STARTS.into_iter().find(|c| *c == id) else { return };
     let resuming = app.tree.start_part.is_some_and(|(c, _)| c == command) && !waiting(app, command);

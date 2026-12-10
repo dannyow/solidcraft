@@ -837,14 +837,19 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot, presenting: bool) -> DocSlot {
     // them here. A switch through the tabs (not `presenting`) drops the picks of both designs:
     // the incoming one starts with nothing picked, and the outgoing one keeps none for its own
     // view windows, where Del would act on them unseen. Its `start_part` stays only while its
-    // start waits for a sketch's rebuild, a wait that goes with the design and resumes when it
-    // is shown again; a feature editor's wait ends with the switch, so its part goes too. A
+    // start still waits for a sketch's rebuild, which resumes when the design is shown again:
+    // that is with "Keep work when switching designs" (`keep_work_on_tab_switch`). By default
+    // `take_work` cancels the prepared start, so the rebuild's start never runs and its part
+    // goes; a feature editor's wait ends with the switch either way. A
     // `presenting` swap, one that draws a design for its view window or makes a view moved back
     // to the main window the shown one, drops nothing: each design keeps its own picks.
     if !presenting {
         app.tree.clear_object_picks();
         app.tree.picked_view = None;
-        let start_part = out.view.picks.start_part.filter(|(command, _)| out.jobs.starts_after_roll(command));
+        let resumes = |command: &str| {
+            out.jobs.starts_after_roll(command) && app.prepared_edit_starts.get(&out.session.uid).is_some_and(|prepared| prepared == command)
+        };
+        let start_part = out.view.picks.start_part.filter(|(command, _)| resumes(command));
         out.view.picks = Picks { start_part, ..Picks::default() };
     }
     // Preferences the session holds go with the user, not the tab (#680).
@@ -6330,14 +6335,20 @@ mod tests {
         assert!(app.tree.picked_canvases.is_empty() && app.tree.picked_joints.is_empty() && app.tree.picked_timeline_groups.is_empty());
         assert!(app.tree.picked_links.is_empty() && app.tree.picked_view.is_none());
         assert_eq!(app.tree.start_part, None, "no start waits with the design: a later one there reads its own selection");
-        // A start waiting for the sketch's rebuild goes with the design, and so does its part.
-        app.tree.start_part = Some(("parts.resize", 7));
-        app.start_after_roll = Some(("parts.resize".into(), None));
+        // A start waiting for the sketch's rebuild: by default the switch cancels it, and its
+        // part goes; kept with "Keep work when switching designs", it resumes, and its part stays.
         let second = app.docs.slots.iter().flatten().map(|slot| slot.tab).find(|tab| *tab != first).unwrap();
-        let at = app.docs.slots.iter().position(|slot| slot.as_ref().is_some_and(|slot| slot.tab == second)).unwrap();
-        switch(&mut app, at);
-        assert!(select_tab(&mut app, first), "drawn for its view window again");
-        assert_eq!(app.tree.start_part, Some(("parts.resize", 7)), "the rebuild's start keeps its part");
+        for keep in [false, true] {
+            app.preferences.keep_work_on_tab_switch = keep;
+            app.tree.start_part = Some(("parts.resize", 7));
+            app.start_after_roll = Some(("parts.resize".into(), None));
+            app.prepared_edit_starts.insert(app.session.uid, "parts.resize".into());
+            let at = app.docs.slots.iter().position(|slot| slot.as_ref().is_some_and(|slot| slot.tab == second)).unwrap();
+            switch(&mut app, at);
+            assert!(select_tab(&mut app, first), "drawn for its view window again");
+            let expected = keep.then_some(("parts.resize", 7));
+            assert_eq!(app.tree.start_part, expected, "keep work on a tab switch: {keep}");
+        }
     }
 
     fn app() -> SolveApp {

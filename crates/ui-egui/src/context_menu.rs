@@ -3038,7 +3038,11 @@ pub fn run_item(app: &mut SolveApp, item: &Item, at: Pos2) {
             }
         }
         "ui.tangentChain" => tangent_chain(app),
-        "ui.clear" => drop(app.run("select.clear", json!({}))),
+        // Labelled Esc, it lets go of what Esc does: the Browser's picks with the selection.
+        "ui.clear" => {
+            app.tree.clear_object_picks();
+            drop(app.run("select.clear", json!({})));
+        }
         // One command for the whole selection: all fixed unless all already are.
         "ui.fix" => drop(app.run("sketch.constraint.fix", json!({ "entities": strs(&p, "entities") }))),
         "ui.toolbarPin"
@@ -4140,6 +4144,30 @@ mod tests {
             assert!(crate::context_menu_view::run(&mut h.app, &act(id, id, ""), &Value::Null, &[], Pos2::ZERO), "{id}");
         }
         assert!(!crate::context_menu_view::run(&mut h.app, &act("ui.clear", "Clear", ""), &Value::Null, &[], Pos2::ZERO));
+    }
+
+    /// The view menu's Clear Selection, labelled Esc, lets go of the Browser's picks as Esc does,
+    /// so the next Del cannot act on a canvas or placement picked before it.
+    #[test]
+    fn clear_selection_drops_the_browser_picks_as_esc_does() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.run("solid.box", json!({"body_name": "One", "length": 10, "width": 10, "height": 10})).unwrap();
+        h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}]})).unwrap();
+        h.app.tree.picked_components = vec![0];
+        h.app.tree.picked_canvases = vec![1];
+        h.app.tree.picked_joints = vec![2];
+        h.app.tree.picked_timeline_groups = vec![3];
+        h.app.tree.picked_links = vec![4];
+        run_item(&mut h.app, &act("ui.clear", "Clear Selection", "close").key("Esc"), Pos2::ZERO);
+        assert!(h.app.session.selection.is_empty());
+        assert!(
+            h.app.tree.picked_components.is_empty()
+                && h.app.tree.picked_canvases.is_empty()
+                && h.app.tree.picked_joints.is_empty()
+                && h.app.tree.picked_timeline_groups.is_empty()
+                && h.app.tree.picked_links.is_empty(),
+            "Clear Selection keeps a Browser pick"
+        );
     }
 
     /// #320: a selected sketch dimension gets the Toggle Driven Dimension item, it round-trips

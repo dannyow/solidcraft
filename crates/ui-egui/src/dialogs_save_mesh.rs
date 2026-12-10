@@ -152,6 +152,9 @@ struct Entry {
 pub struct SlicerMenu {
     detected: Vec<Slicer>,
     custom: Vec<(String, Slicer)>,
+    /// The found install each of the user's programs is, by path: its id ([`slicers::same_install`],
+    /// worked out when the list changes, never per frame).
+    twins: HashMap<String, String>,
     icons: HashMap<String, Option<egui::TextureHandle>>,
     /// The label an entry is listed under when its name would not tell it apart, by key ([`slicers::tell_apart`]).
     names: HashMap<String, String>,
@@ -171,13 +174,15 @@ impl SlicerMenu {
     fn set_custom(&mut self, paths: &[String]) {
         // A program that has been uninstalled drops out of the list (it stays in the settings). One
         // that is also found is the found slicer (`AppRun` is CHITUBOX), under the user's key.
-        let found = |s: slicers::Slicer| self.detected.iter().find(|d| d.command == s.command).cloned().unwrap_or(s);
-        self.custom = paths.iter().filter_map(|p| slicers::custom(p).map(|s| (p.clone(), found(s)))).collect();
+        let found = |s: &Slicer| self.detected.iter().find(|d| slicers::same_install(&d.command, &s.command));
+        self.custom = paths.iter().filter_map(|p| slicers::custom(p).map(|s| (p.clone(), found(&s).cloned().unwrap_or(s)))).collect();
+        self.twins = self.custom.iter().filter(|(_, s)| s.id != "custom").map(|(p, s)| (p.clone(), s.id.clone())).collect();
         self.names.clear();
         // Beside another install of the same slicer, an entry with the plain slicer name (one the user
         // added that is not found, and a found one detection gave no label) gets its version or its
         // folder (`PrusaSlicer 2.9.7`). A label detection gave (`(Flatpak)`, `(system)`, a version)
-        // stays, on a found install the user also added too.
+        // stays, also on a found install the user added (`(system)`, `(AppImage)`; no program the
+        // user picks starts a Flatpak).
         // Any two that would still read the same are told apart last.
         let base = |s: &Slicer| match s.target().name {
             "" => s.name.clone(),
@@ -198,10 +203,16 @@ impl SlicerMenu {
     }
 
     /// Take the user's programs to be `paths` after `removed` was deleted from them, and say which
-    /// entry to choose in its place: the same program where it is also found, else the first.
-    fn remove_custom(&mut self, paths: &[String], removed: &str) -> Option<String> {
-        let command = self.custom.iter().find(|(p, _)| p == removed).map(|(_, s)| s.command.clone());
-        let twin = self.detected.iter().find(|s| Some(&s.command) == command.as_ref()).map(|s| s.id.clone());
+    /// entry to choose in its place: the same program where it is also found, else the first. The
+    /// found install was sent to under the user's key while it was added: the format last sent
+    /// there (`formats`, by list key) stays with it.
+    fn remove_custom(&mut self, paths: &[String], removed: &str, formats: &mut BTreeMap<String, String>) -> Option<String> {
+        let twin = self.twins.get(removed).cloned();
+        if let Some(id) = &twin
+            && let Some(format) = formats.get(removed).cloned()
+        {
+            formats.insert(id.clone(), format);
+        }
         self.set_custom(paths);
         twin.and_then(|id| self.key_for(&id)).or_else(|| self.entries().first().map(|e| e.key.clone()))
     }
@@ -216,7 +227,7 @@ impl SlicerMenu {
         }
         // A found one that is listed as the user's own, because they added the same program.
         if let Some(found) = self.detected.iter().find(|s| s.id == key)
-            && let Some((path, _)) = self.custom.iter().find(|(_, c)| c.command == found.command)
+            && let Some((path, _)) = self.twins.iter().find(|(_, id)| **id == found.id)
         {
             return Some(path.clone());
         }
@@ -228,7 +239,7 @@ impl SlicerMenu {
         let mut same = self.detected.iter().filter(|s| s.base_id() == base);
         match (same.next(), same.next()) {
             (Some(only), None) => {
-                let twin = self.custom.iter().find(|(_, c)| c.command == only.command);
+                let twin = self.twins.iter().find(|(_, id)| **id == only.id);
                 Some(twin.map_or_else(|| only.id.clone(), |(path, _)| path.clone()))
             }
             _ => None,
@@ -244,7 +255,7 @@ impl SlicerMenu {
         };
         let user = self.custom.iter().map(|(path, s)| entry(path, s, true));
         // A program the user added that is also found is listed once, as theirs (it can be deleted).
-        let added = |s: &Slicer| self.custom.iter().any(|(_, c)| c.command == s.command);
+        let added = |s: &Slicer| self.twins.values().any(|id| *id == s.id);
         let found = self.detected.iter().filter(|s| !added(s)).map(|s| entry(&s.id, s, false));
         user.chain(found).collect()
     }
@@ -789,7 +800,7 @@ fn slicer_combo(app: &mut SolveApp, host: &mut impl ToolBody, k: &mut SaveMesh, 
     }
     if let Some(key) = delete {
         app.preferences.custom_slicers.retain(|p| *p != key);
-        let next = app.slicer_menu.remove_custom(&app.preferences.custom_slicers, &key);
+        let next = app.slicer_menu.remove_custom(&app.preferences.custom_slicers, &key, &mut app.preferences.send_formats);
         if k.slicer == key {
             k.slicer = next.unwrap_or_default();
             preselect(app, k);
@@ -1795,6 +1806,53 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// After the added twin is deleted, the found install keeps the format last sent under the
+    /// user's key.
+    #[cfg(unix)]
+    #[test]
+    fn a_deleted_twin_leaves_its_format_with_the_found_install() {
+        let root = std::env::temp_dir().join(format!("solidcraft-slicer-menu-delete-{}", std::process::id()));
+        let (program, found) = twin_parts(&root);
+        let prusa = program("usr/bin/prusa-slicer");
+        let mut menu = SlicerMenu { detected: vec![found("prusa", "PrusaSlicer", &prusa)], ..Default::default() };
+        menu.set_custom(std::slice::from_ref(&prusa));
+        let mut formats: BTreeMap<String, String> = [("prusa".to_string(), "3mf".to_string()), (prusa.clone(), "step".to_string())].into();
+        let next = menu.remove_custom(&[], &prusa, &mut formats).unwrap();
+        assert_eq!(next, "prusa");
+        let mut k = sending(&next);
+        preselect_format(&mut k, &menu.entries(), &formats);
+        assert_eq!(k.send_format, "step");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A program added by hand is the found install it starts, the way detection decides it: a desktop
+    /// entry that passes the program an argument, and a link to the program, are that install.
+    #[cfg(unix)]
+    #[test]
+    fn an_added_program_is_its_found_install_whatever_its_command_or_spelling() {
+        let root = std::env::temp_dir().join(format!("solidcraft-slicer-menu-spelling-{}", std::process::id()));
+        let (program, found) = twin_parts(&root);
+        let apprun = program("opt/chitubox/AppRun");
+        let mut chitubox = found("chitubox", "CHITUBOX", &apprun);
+        chitubox.command.push("--no-sandbox".into());
+        let prusa = program("opt/prusa/prusa-slicer");
+        let link = root.join("bin/prusa-slicer");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&prusa, &link).unwrap();
+        let link = link.to_str().unwrap().to_string();
+        let mut menu = SlicerMenu { detected: vec![chitubox, found("prusa", "PrusaSlicer", &prusa)], ..Default::default() };
+        menu.set_custom(&[apprun.clone(), link.clone()]);
+        let entries = menu.entries();
+        let listed: Vec<(&str, &str, bool, &str)> =
+            entries.iter().map(|e| (e.key.as_str(), e.label.as_str(), e.user, e.slicer.target().id)).collect();
+        assert_eq!(listed, [(apprun.as_str(), "CHITUBOX", true, "chitubox"), (link.as_str(), "PrusaSlicer", true, "prusa")]);
+        let mut k = sending(&apprun);
+        preselect_format(&mut k, &entries, &BTreeMap::new());
+        assert_eq!(k.send_format, "stl");
+        assert_eq!(menu.key_for("prusa").as_deref(), Some(link.as_str()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// #29522 as on a real Mac: PrusaSlicer 3.0 found in /Applications, and 2.9.7 from the Original Prusa
     /// Drivers both found and added by hand. Detection has already named the found ones by version,
     /// so the added one, listed in place of its found twin, must get its version too.
@@ -1874,11 +1932,11 @@ mod tests {
         // Deleting the user's entry chooses the same program, listed as found again, not the first row.
         let mut deleted = SlicerMenu { detected: menu.detected.clone(), ..Default::default() };
         deleted.set_custom(std::slice::from_ref(&added));
-        assert_eq!(deleted.remove_custom(&[], &added).as_deref(), Some("prusa#b"));
+        assert_eq!(deleted.remove_custom(&[], &added, &mut BTreeMap::new()).as_deref(), Some("prusa#b"));
         // A program that is not found: the first row.
         let mut alone = SlicerMenu { detected: vec![found("prusa#a", &other)], ..Default::default() };
         alone.set_custom(std::slice::from_ref(&added));
-        assert_eq!(alone.remove_custom(&[], &added).as_deref(), Some("prusa#a"));
+        assert_eq!(alone.remove_custom(&[], &added, &mut BTreeMap::new()).as_deref(), Some("prusa#a"));
         // Deleted again, with the other install gone: the found one is back under its plain name.
         menu.detected.remove(0);
         menu.set_custom(&[]);

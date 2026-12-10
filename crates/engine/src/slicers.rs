@@ -368,10 +368,14 @@ pub fn detect_in(env: &Env) -> Vec<Slicer> {
     let mut add = |s: Slicer, origin: &Path| {
         let key = install_key(env, &s.command);
         // The same program found twice (a desktop entry and PATH) is one install, and which of the
-        // places it was found in speaks for it must not depend on which was read first: the one
-        // that sorts first does, so its file name, and so the id, is the same on every run.
+        // places it was found in speaks for it must not depend on which was read first: an
+        // application bundle itself before a link to it (its label and tooltip name the folder the
+        // application is in), else the one that sorts first, so its file name, and so the id, is
+        // the same on every run.
+        let link =
+            |s: &Slicer, at: &Path| s.command.first().is_some_and(|c| c == "open") && at.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
         if let Some(at) = found.iter().position(|(_, k, _)| *k == key) {
-            if origin < found[at].2.as_path() {
+            if (link(&s, origin), origin) < (link(&found[at].0, &found[at].2), found[at].2.as_path()) {
                 found[at] = (s, key, origin.to_path_buf());
             }
             return;
@@ -972,6 +976,13 @@ pub fn detect_for(kind: TargetKind) -> Vec<Slicer> {
     detect().into_iter().filter(|s| s.target().kind == kind).collect()
 }
 
+/// Whether two commands start the same install, as detection decides it (an application bundle and
+/// a link to it are one, and so are a program and a desktop entry that starts it with arguments).
+pub fn same_install(a: &[String], b: &[String]) -> bool {
+    let env = Env::current();
+    install_key(&env, a) == install_key(&env, b)
+}
+
 /// Whether `spec` names the program that `command` starts: the same text, or the same file.
 fn same_program(command: &str, spec: &str) -> bool {
     command == spec
@@ -983,7 +994,9 @@ fn resolve_in(detected: Vec<Slicer>, chosen: &[String], spec: &str) -> Option<Sl
     // The id or name exactly as `file.slicers` lists it: two installs whose names differ only in
     // what `normalize` drops ("PrusaSlicer (/Applications)", "PrusaSlicer (~/Applications)") are
     // each reached by their own name.
-    if let Some(i) = detected.iter().position(|d| d.id == spec || d.name == spec) {
+    if !spec.is_empty()
+        && let Some(i) = detected.iter().position(|d| d.id == spec || d.name == spec)
+    {
         return detected.into_iter().nth(i);
     }
     let wanted = normalize(spec);
@@ -2054,9 +2067,9 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// Note 274: names that `normalize` makes alike ("PrusaSlicer (/Applications)" and
-    /// "PrusaSlicer (~/Applications)", folders "Prusa Slicer" and "prusa-slicer") each reach their own
-    /// install, and so does every id.
+    /// Names that `normalize` makes alike ("PrusaSlicer (/Applications)" and "PrusaSlicer
+    /// (~/Applications)", folders "Prusa Slicer" and "prusa-slicer") each reach their own install,
+    /// and so does every id; an empty name reaches none.
     #[test]
     fn every_listed_install_is_reached_by_the_name_it_is_listed_under() {
         let app = |p: &str| Slicer {
@@ -2091,13 +2104,16 @@ mod tests {
         }
         // Written another way, a name still reaches an install: the first that matches.
         assert_eq!(reached(&found, "prusaslicer (prusa slicer)").as_deref(), Some(found[0].command[2].as_str()));
+        // A program whose desktop entry gives it no name is not reached by an empty one.
+        let nameless = Slicer { id: "desktop-".into(), name: String::new(), command: vec!["/opt/tool".into()], icon: None, prusa_major: None };
+        assert_eq!(resolve_in(vec![nameless], &[], ""), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Two bundles of one slicer, one at the top of the application folder and one a folder down,
-    /// with a link to the top one in a third folder: two installs, each with its own id and name,
-    /// each reached by both (a review once cleared "`add` dedups by `install_key`, so nested and top
-    /// bundles never collide" without a test).
+    /// with a link to the top one in a third folder that sorts before it: two installs, the top one
+    /// listed and started as itself, not through the link, each with its own id and name and
+    /// reached by both.
     #[cfg(unix)]
     #[test]
     fn nested_and_top_bundles_are_two_installs_each_reached_by_its_own_id_and_name() {
@@ -2108,15 +2124,16 @@ mod tests {
             bundle(app, "PrusaSlicer PrusaSlicer-2.9.7", "PrusaSlicer-2.9.7");
         }
         std::fs::create_dir_all(apps.join("Other")).unwrap();
-        std::os::unix::fs::symlink(&top, apps.join("Other/PrusaSlicer.app")).unwrap();
-        let found = detect_in(&Env { app_dirs: vec![apps], ..Env::default() });
-        // The link and the top bundle are one install, listed under the path that sorts first.
-        let real = |p: &str| std::fs::canonicalize(p).unwrap();
-        let mut bundles: Vec<PathBuf> = found.iter().map(|s| real(&s.command[2])).collect();
-        bundles.sort_unstable();
-        assert_eq!(bundles, [real(top.to_str().unwrap()), real(nested.to_str().unwrap())], "{found:?}");
+        let apps_link = apps.join("Other/PrusaSlicer.app");
+        std::os::unix::fs::symlink(&top, &apps_link).unwrap();
+        let found = detect_in(&Env { app_dirs: vec![apps.clone()], ..Env::default() });
+        let mut listed: Vec<(&str, &str)> = found.iter().map(|s| (s.name.as_str(), s.command[2].as_str())).collect();
+        listed.sort_unstable();
+        assert_eq!(listed, [("PrusaSlicer (Applications)", top.to_str().unwrap()), ("PrusaSlicer (Vendor)", nested.to_str().unwrap())]);
         assert_ne!(found[0].id, found[1].id);
-        assert_ne!(normalize(&found[0].name), normalize(&found[1].name), "{found:?}");
+        // The link added by hand is the install listed for the top bundle, and not the other.
+        let open = |p: &Path| vec!["open".to_string(), "-a".into(), p.to_str().unwrap().into()];
+        assert!(same_install(&open(&apps_link), &open(&top)) && !same_install(&open(&apps_link), &open(&nested)));
         for s in &found {
             for spec in [&s.id, &s.name] {
                 assert_eq!(resolve_in(found.clone(), &[], spec).map(|r| r.command[2].clone()).as_deref(), Some(s.command[2].as_str()), "{spec}");

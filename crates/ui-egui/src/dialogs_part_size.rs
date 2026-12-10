@@ -200,6 +200,10 @@ pub fn open(app: &mut SolveApp, component: u64) {
     app.session.clear_selection();
     app.tree.picked_components = vec![component];
     app.start("parts.resize");
+    // The pick only told the start which part: the form keeps it. Left behind, it is a pick no
+    // Browser row shows (a placed part has no component row), and the next Delete of a
+    // multi-selection took the part with it.
+    app.tree.picked_components.clear();
 }
 
 pub fn rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Resize) -> bool {

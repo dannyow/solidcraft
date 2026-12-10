@@ -2988,6 +2988,66 @@ fn browser_body_delete_takes_the_selection_as_the_del_key_does() {
     assert_eq!(delete.params.as_ref().unwrap()["all_bodies"], json!(true));
 }
 
+/// Note 272: Change Part Size, opened from a placed part's menu and closed with Esc, left the
+/// part picked with no Browser row showing it. The next Delete of a multi-selection, from a row's
+/// menu or the Del key, took the part's placement with the bodies. Edit Gear did the same.
+#[test]
+fn browser_delete_after_change_part_size_or_edit_gear_leaves_the_part() {
+    let (mut h, _) = bodies_and_sketch();
+    let nut = h.app.run("parts.insert", json!({"family": "hex_nut", "size": "M6", "point": [100, 0, 0]})).unwrap()["component"].as_u64().unwrap();
+    h.frames(2);
+    let placement = h.app.session.doc.occurrence_of(nut).map(|o| o.id).unwrap();
+    let items = context_menu::items(&h.app, &Target::Occurrence { path: vec![placement] });
+    let resize = items.iter().find(|i| i.id == "parts.resize").cloned().expect("Change Part Size on the nut's row");
+    context_menu::run_item(&mut h.app, &resize, pos2(0.0, 0.0));
+    assert!(h.app.dialog.is_some(), "Change Part Size opened on the nut");
+    crate::dialogs::cancel(&mut h.app);
+    h.frames(2);
+    assert!(h.app.tree.picked_components.is_empty(), "no pick outlives the form");
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}, {"type": "body", "name": "Two"}]})).unwrap();
+    assert_eq!(crate::delete::selection_params(&h.app)["occurrences"], json!([]), "the Del key leaves the nut");
+    delete_from_menu(&mut h, &Target::Body { name: "Two".into() });
+    assert_eq!(shown_bodies(&h.app, &["One", "Two"]), Vec::<String>::new(), "{:?}", h.app.status);
+    assert!(h.app.session.doc.occurrence_of(nut).is_some(), "the nut stays");
+    // Edit Gear the same way: after it, a sketch's row alone keeps its own Delete.
+    let (mut h, sketch) = bodies_and_sketch();
+    h.app.start("gear.insert");
+    h.frames(3);
+    h.step(&json!({"key": "Enter"})).unwrap();
+    h.settle();
+    let gear = h.app.session.doc.gears.keys().next().copied().expect("a gear");
+    crate::dialogs_gear::open(&mut h.app, gear);
+    assert!(h.app.dialog.is_some(), "Edit Gear opened");
+    crate::dialogs::cancel(&mut h.app);
+    h.frames(2);
+    assert!(h.app.tree.picked_components.is_empty(), "no pick outlives Edit Gear");
+    h.app.run("select.set", json!({"items": [{"type": "feature", "id": sketch}]})).unwrap();
+    let delete = find(&context_menu::items(&h.app, &Target::Sketch { id: sketch }), "Delete");
+    assert_eq!(delete.params, Some(json!({"items": [{"type": "feature", "id": sketch}]})), "the sketch alone");
+}
+
+/// G5-35: a plain click on a Browser row replaces the selection, a canvas picked before it too.
+/// The canvas stayed picked, and the Del key deleted it with the clicked feature.
+#[test]
+fn browser_plain_row_click_drops_a_picked_canvas() {
+    let (mut h, sketch) = bodies_and_sketch();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(2u32.to_be_bytes());
+    png.extend(2u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let data = crate::scenario::image_file(&png);
+    let canvas = h.app.run("canvas.insert", json!({"path": data, "plane": "XY", "width": 40})).unwrap()["canvas"].as_u64().unwrap();
+    let first = h.app.session.doc.features.iter().find(|f| f.id != sketch).map(|f| f.id).unwrap();
+    h.app.tree.expanded.insert("c0/features".into());
+    h.settle();
+    h.app.tree.picked_canvases = vec![canvas];
+    h.step(&json!({"click": {"handle": format!("row:browser-feature:c0:{first}")}})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.selection, [solidcraft_engine::Sel::Feature { id: first }]);
+    assert!(h.app.tree.picked_canvases.is_empty(), "the plain click replaced the canvas pick");
+    assert_eq!(crate::delete::selection_params(&h.app)["canvases"], json!([]));
+}
+
 /// #29449: Remove on a selected Browser body removes every selected body that is not locked, in
 /// one step; a row outside the selection removes only itself.
 #[test]

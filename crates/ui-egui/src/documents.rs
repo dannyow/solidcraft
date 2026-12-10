@@ -801,8 +801,9 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot, presenting: bool) -> DocSlot {
     app.session.crash_journal = out.session.crash_journal;
     out.session.crash_journal = false;
     put_view(app, slot.view);
-    // Components picked in the browser are the outgoing design's: Copy must not copy them here.
-    app.tree.picked_components.clear();
+    // Components, canvases and joints picked in the browser are the outgoing design's: Copy and
+    // Delete must not act on them here.
+    app.tree.clear_object_picks();
     // Preferences the session holds go with the user, not the tab (#680).
     app.session.auto_project = out.session.auto_project;
     app.session.project_construction = out.session.project_construction;
@@ -6202,6 +6203,20 @@ mod tests {
         for (before, after) in uploads.iter().zip(&after) {
             assert!(!Arc::ptr_eq(before, after), "the background design keeps no scene of its parked view");
         }
+    }
+
+    /// Canvases and joints picked in the Browser belong to the design they were picked in: on
+    /// another tab, the Del key must not delete that design's canvas or joint of the same id.
+    #[test]
+    fn switching_tabs_drops_the_browser_picks() {
+        let mut app = app();
+        app.tree.picked_components = vec![7];
+        app.tree.picked_canvases = vec![1];
+        app.tree.picked_joints = vec![2];
+        open_tab(&mut app, solidcraft_engine_app::session()).unwrap();
+        assert!(app.tree.picked_components.is_empty());
+        assert!(app.tree.picked_canvases.is_empty(), "a canvas picked in the other tab");
+        assert!(app.tree.picked_joints.is_empty(), "a joint picked in the other tab");
     }
 
     fn app() -> SolveApp {

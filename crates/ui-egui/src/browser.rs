@@ -558,6 +558,14 @@ impl TreeState {
         self.picked_view = None;
     }
 
+    /// Drop the components, canvases and joints picked in the Browser, as a plain click on a row
+    /// does: the click replaces the selection, and Delete takes every pick still held.
+    pub(crate) fn clear_object_picks(&mut self) {
+        self.picked_components.clear();
+        self.picked_canvases.clear();
+        self.picked_joints.clear();
+    }
+
     /// Open a row. A placement's row is noted open in `expanded` as well, because it starts
     /// closed unless the "Components start open" preference is on (#9274).
     pub(crate) fn open_row(&mut self, key: &str) {
@@ -1380,8 +1388,7 @@ fn click_select(app: &mut SolveApp, how: Option<&How>, sel: Option<Sel>) {
             let _ = app.run("select.set", json!({ "items": [sel], "add": true }));
         }
     } else {
-        app.tree.picked_components.clear();
-        app.tree.picked_joints.clear();
+        app.tree.clear_object_picks();
         let _ = app.run("select.set", json!({ "items": [sel] }));
     }
 }
@@ -2357,7 +2364,7 @@ fn component_rows_inner(
         if !took {
             let ctrl = rows.ui().input(|i| i.modifiers.command || i.modifiers.ctrl);
             if !ctrl {
-                app.tree.picked_components.clear();
+                app.tree.clear_object_picks();
                 let _ = app.run("select.clear", json!({}));
             }
             if app.tree.picked_components.contains(&id) {

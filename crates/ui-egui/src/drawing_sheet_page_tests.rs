@@ -1377,6 +1377,39 @@ fn block_and_torus() -> (Harness, (f32, f32), (f32, f32), (f32, f32)) {
     (h, top, corner, ring_top)
 }
 
+/// After one click on a cone's outline, the side of it the pointer is placed on says what the angle
+/// is measured against: towards the cone's axis (and its other outline), the included angle; away
+/// from it, the angle of this outline against the axis, half that. The cone r6 to r3 over 100 is
+/// 3.44° and 1.72°; a 45° chamfer on a shaft's end is 90° and 45°.
+#[test]
+fn dimension_tool_measures_a_cone_outline_against_the_side_the_pointer_is_on() {
+    let tapered = [(
+        "solid.cone",
+        json!({"radius": 6, "top_radius": 3, "height": 100, "base": [0, 0, 0], "axis": "X", "body_name": "Cone", "operation": "new"}),
+    )];
+    let chamfered = [
+        ("solid.cylinder", json!({"radius": 6, "height": 100, "base": [0, 0, 0], "axis": "X", "body_name": "Shaft"})),
+        ("solid.chamfer", json!({"edges": [[100, 0, 6]], "distance": 2})),
+    ];
+    // The upper outline of each; the axis runs below it at y = 180.
+    for (make, outline, inside, outside, included, half) in [
+        (&tapered[..], (140.0, 182.25), (100.0, 180.0), (140.0, 200.0), "3.44°", "1.72°"),
+        (&chamfered[..], (164.5, 182.5), (150.0, 180.0), (175.0, 195.0), "90.00°", "45.00°"),
+    ] {
+        for (place, text, halved) in [(inside, included, false), (outside, half, true)] {
+            let mut h = side_on_dimensioning(make, &[outline]);
+            let before: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
+            click_paper(&mut h, outline.0 as f32, outline.1 as f32);
+            click_paper(&mut h, place.0, place.1);
+            let read = added_dimension(&mut h, &before);
+            let cone = &read["record"]["kind"]["cone"];
+            assert!(cone.is_object(), "{read}");
+            assert_eq!(cone.get("half").is_some(), halved, "placed at {place:?}: {read}");
+            assert_eq!(read["text"], text, "{read}");
+        }
+    }
+}
+
 /// One outline of a torus has no size a drawing dimension reads off it, and no second line pairs
 /// with it: a click on it ends there, with the reason in the status bar, rather than refuse it as no
 /// cylinder (#24658), wait for a second line that can never make a dimension, or place what was

@@ -117,8 +117,10 @@ impl SlicerMenu {
     }
 
     fn set_custom(&mut self, paths: &[String]) {
-        // A program that has been uninstalled drops out of the list (it stays in the settings).
-        self.custom = paths.iter().filter_map(|p| slicers::custom(p).map(|s| (p.clone(), s))).collect();
+        // A program that has been uninstalled drops out of the list (it stays in the settings). One
+        // that is also found is the found slicer (`AppRun` is CHITUBOX), under the user's key.
+        let found = |s: slicers::Slicer| self.detected.iter().find(|d| d.command == s.command).cloned().unwrap_or(s);
+        self.custom = paths.iter().filter_map(|p| slicers::custom(p).map(|s| (p.clone(), found(s)))).collect();
         self.names.clear();
         // Beside another install of the same slicer, an entry with the plain slicer name (every one
         // the user added, and a found one detection gave no label) gets its version or its folder
@@ -464,8 +466,12 @@ fn preselect_format(k: &mut SaveMesh, entries: &[Entry], remembered: &BTreeMap<S
         k.send_format = "3mf".into();
         return;
     }
-    let target = entries.iter().find(|e| e.key == k.slicer).map(|e| e.slicer.target());
-    let last = remembered.get(&k.slicer).map(String::as_str);
+    let entry = entries.iter().find(|e| e.key == k.slicer);
+    let target = entry.map(|e| e.slicer.target());
+    // A program the user added that is also found: what was last sent to it as found, until a
+    // format is sent under the user's key.
+    let found = entry.filter(|e| e.user && e.slicer.id != "custom").map(|e| [e.slicer.id.as_str(), e.slicer.base_id()]);
+    let last = std::iter::once(k.slicer.as_str()).chain(found.into_iter().flatten()).find_map(|key| remembered.get(key)).map(String::as_str);
     k.send_format = first_format(last, target.map_or("3mf", |t| t.default_format), &offered_formats(target));
 }
 
@@ -1351,6 +1357,70 @@ mod tests {
         menu.set_custom(std::slice::from_ref(&twin));
         assert_eq!(menu.key_for("prusa#gone"), Some(twin.clone()));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A program file under `root`, and a found slicer that starts `exe`.
+    #[cfg(unix)]
+    fn twin_parts(root: &std::path::Path) -> (impl Fn(&str) -> String + '_, impl Fn(&str, &str, &str) -> slicers::Slicer) {
+        use std::os::unix::fs::PermissionsExt;
+        let program = move |rel: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let found = |id: &str, name: &str, exe: &str| slicers::Slicer {
+            id: id.into(),
+            name: name.into(),
+            command: vec![exe.into()],
+            icon: None,
+            prusa_major: None,
+        };
+        (program, found)
+    }
+
+    /// A program added by hand that is also found is listed as the user's, and is still the found
+    /// slicer: its kind and its formats.
+    #[cfg(unix)]
+    #[test]
+    fn an_added_program_that_is_also_found_keeps_what_was_found() {
+        let root = std::env::temp_dir().join(format!("solidcraft-slicer-menu-twin-{}", std::process::id()));
+        let (program, found) = twin_parts(&root);
+        // A desktop entry names CHITUBOX; its program is `AppRun`, which names nothing.
+        let apprun = program("opt/chitubox/AppRun");
+        let mut menu = SlicerMenu { detected: vec![found("chitubox", "CHITUBOX", &apprun)], ..Default::default() };
+        menu.set_custom(std::slice::from_ref(&apprun));
+        let entries = menu.entries();
+        let listed: Vec<(&str, &str, bool, &str)> =
+            entries.iter().map(|e| (e.key.as_str(), e.label.as_str(), e.user, e.slicer.target().id)).collect();
+        assert_eq!(listed, [(apprun.as_str(), "CHITUBOX", true, "chitubox")]);
+        let mut k = sending(&apprun);
+        preselect_format(&mut k, &entries, &BTreeMap::new());
+        assert_eq!(k.send_format, "stl");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The format last sent to a found slicer, before the same program was added by hand, is still
+    /// the one chosen under the user's key, until one is sent under it.
+    #[cfg(unix)]
+    #[test]
+    fn an_added_program_that_is_also_found_keeps_its_remembered_format() {
+        let root = std::env::temp_dir().join(format!("solidcraft-slicer-menu-format-{}", std::process::id()));
+        let (program, found) = twin_parts(&root);
+        let prusa = program("usr/bin/prusa-slicer");
+        let mut menu = SlicerMenu { detected: vec![found("prusa", "PrusaSlicer", &prusa)], ..Default::default() };
+        menu.set_custom(std::slice::from_ref(&prusa));
+        let remembered: BTreeMap<String, String> = [("prusa".to_string(), "step".to_string())].into();
+        let mut k = sending(&menu.key_for("prusa").unwrap());
+        assert_eq!(k.slicer, prusa);
+        preselect_format(&mut k, &menu.entries(), &remembered);
+        assert_eq!(k.send_format, "step");
+        // Once a format is sent under the user's key, that one counts.
+        let remembered: BTreeMap<String, String> = [("prusa".to_string(), "step".to_string()), (prusa.clone(), "3mf".to_string())].into();
+        preselect_format(&mut k, &menu.entries(), &remembered);
+        assert_eq!(k.send_format, "3mf");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// #29522 as on a real Mac: PrusaSlicer 3.0 found in /Applications, and 2.9.7 from the Original Prusa

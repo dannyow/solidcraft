@@ -748,7 +748,10 @@ fn mac_apps(env: &Env, add: &mut impl FnMut(Slicer, &Path)) {
         // By name, so which folders are looked into does not change from one run to the next.
         let mut folders: Vec<&PathBuf> = top.iter().filter(folder).collect();
         folders.sort();
-        let nested: Vec<PathBuf> = folders.into_iter().take(MAX_NESTED_FOLDERS).flat_map(|d| entries(d)).collect();
+        // A link down there (`Vendor/PrusaSlicer.app` to `/Applications/PrusaSlicer.app`) would list
+        // one install twice: only the bundles that are really there are taken.
+        let real = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink());
+        let nested: Vec<PathBuf> = folders.into_iter().take(MAX_NESTED_FOLDERS).flat_map(|d| entries(d)).filter(real).collect();
         for app in top.into_iter().chain(nested) {
             let name = file_name(&app);
             let Some(stem) = name.strip_suffix(".app") else { continue };
@@ -1959,6 +1962,22 @@ mod tests {
         // One install alone keeps the plain name.
         std::fs::remove_dir_all(&v3).unwrap();
         assert_eq!(detect_in(&env).into_iter().map(|f| f.name).collect::<Vec<_>>(), ["PrusaSlicer"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A bundle one folder down that is a link to one at the top is the same install, listed once.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_one_folder_down_to_a_listed_bundle_is_not_a_second_install() {
+        let root = scratch("mac-nested-link");
+        let apps = root.join("Applications");
+        let app = apps.join("PrusaSlicer.app");
+        bundle(&app, "PrusaSlicer PrusaSlicer-2.9.7", "PrusaSlicer-2.9.7");
+        std::fs::create_dir_all(apps.join("Vendor")).unwrap();
+        std::os::unix::fs::symlink(&app, apps.join("Vendor/PrusaSlicer.app")).unwrap();
+        let env = Env { app_dirs: vec![apps.clone()], ..Env::default() };
+        let found: Vec<(String, String)> = detect_in(&env).into_iter().map(|f| (f.name, f.command[2].clone())).collect();
+        assert_eq!(found, [("PrusaSlicer".to_string(), app.to_str().unwrap().to_string())]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

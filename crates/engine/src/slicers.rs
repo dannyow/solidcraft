@@ -978,11 +978,14 @@ pub fn detect_for(kind: TargetKind) -> Vec<Slicer> {
 
 /// Which of the `detected` slicers a program the user added is, by detection's own rule (an
 /// application bundle and a link to it are one install, and so are a program and a desktop entry
-/// that starts it with arguments). The Send to Slicer list and a send both decide it here.
+/// that starts it with arguments). The Send to Slicer list and a send both decide it here. A found
+/// program reached through a link of another name is not the added program: one launcher starts
+/// every Snap application, by the name of the link it is reached through (`/snap/bin/<app>`).
 pub fn found_install(detected: &[Slicer], added: &Slicer) -> Option<usize> {
     let env = Env::current();
     let key = install_key(&env, &added.command);
-    detected.iter().position(|d| install_key(&env, &d.command) == key)
+    let called = |c: &[String]| c.first().filter(|first| *first != "open").map(|first| file_name(Path::new(first)));
+    detected.iter().position(|d| install_key(&env, &d.command) == key && called(&d.command) == called(&added.command))
 }
 
 /// Whether `spec` names the program that `command` starts: the same text, or the same file.
@@ -2187,6 +2190,21 @@ mod tests {
         assert_eq!(sent("AppRun"), Some(("chitubox".into(), found[1].command.clone())));
         assert_eq!(sent("Slicer"), Some(("orca".into(), found[0].command.clone())));
         assert_eq!(found_install(&found, &custom(&link).unwrap()), Some(0));
+        // Two links of different names to one launcher (`/snap/bin/<app>` to `/usr/bin/snap`) start
+        // two programs: the added one is not the found one, by its name or by itself.
+        let launcher = root.join("usr/bin/snap");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::write(&launcher, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (meshlab, prusa) = (root.join("snap/bin/meshlab"), root.join("snap/bin/prusa-slicer"));
+        std::fs::create_dir_all(meshlab.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&launcher, &meshlab).unwrap();
+        std::os::unix::fs::symlink(&launcher, &prusa).unwrap();
+        let meshlab = meshlab.to_str().unwrap().to_string();
+        let snap = vec![entry("prusa", "PrusaSlicer", vec![prusa.to_str().unwrap().into()])];
+        assert_eq!(found_install(&snap, &custom(&meshlab).unwrap()), None);
+        let sent = resolve_in(snap, std::slice::from_ref(&meshlab), "Meshlab").map(|s| (s.id, s.command));
+        assert_eq!(sent, Some(("custom".into(), vec![meshlab])));
         std::fs::remove_dir_all(root).unwrap();
     }
 

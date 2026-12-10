@@ -245,6 +245,23 @@ impl SlicerMenu {
         twin.and_then(|id| self.key_for(&id)).or_else(|| self.entries().first().map(|e| e.key.clone()))
     }
 
+    /// Add `path` to the user's `paths` (newest first). A path already listed stays where it is, so
+    /// the row it speaks for keeps its key; over [`MAX_CUSTOM`] the oldest path goes that no row is
+    /// listed under while another path of its install stays.
+    fn add_path(&mut self, paths: &mut Vec<String>, path: &str) {
+        if paths.iter().any(|p| p == path) {
+            return self.set_custom(paths);
+        }
+        paths.insert(0, path.to_string());
+        self.set_custom(paths);
+        while paths.len() > MAX_CUSTOM {
+            let speaks = |p: &String| self.twins.iter().any(|(q, id)| q != p && self.speaker(id) == Some(p));
+            let Some(i) = paths.iter().rposition(|p| !speaks(p)) else { break };
+            paths.remove(i);
+        }
+        self.set_custom(paths);
+    }
+
     /// The path that speaks for found install `id` among the user's: the one added earliest.
     fn speaker(&self, id: &str) -> Option<&String> {
         self.twins.iter().rev().find(|(_, i)| i == id).map(|(path, _)| path)
@@ -861,11 +878,7 @@ fn add_custom(app: &mut SolveApp, path: &str) -> Result<(), String> {
     if slicers::custom(path).is_none() {
         return Err(tr!("ui.not_a_program", path = path));
     }
-    let list = &mut app.preferences.custom_slicers;
-    list.retain(|p| p != path);
-    list.insert(0, path.to_string());
-    list.truncate(MAX_CUSTOM);
-    app.slicer_menu.set_custom(&app.preferences.custom_slicers);
+    app.slicer_menu.add_path(&mut app.preferences.custom_slicers, path);
     Ok(())
 }
 
@@ -1790,6 +1803,7 @@ mod tests {
     #[cfg(unix)]
     fn twin_parts(root: &std::path::Path) -> (impl Fn(&str) -> String + '_, impl Fn(&str, &str, &str) -> slicers::Slicer) {
         use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::remove_dir_all(root);
         let program = move |rel: &str| {
             let path = root.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1938,6 +1952,43 @@ mod tests {
             assert!(paths.is_empty(), "{paths:?}");
             assert_eq!(formats.get("prusa").map(String::as_str), Some(want));
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Picking again under Custom… a path the user added keeps the row where it was: under the path
+    /// added earliest, which a 25th program never pushes out while another path of its install stays.
+    #[cfg(unix)]
+    #[test]
+    fn picking_an_added_path_again_keeps_its_row() {
+        let root = std::env::temp_dir().join(format!("solidcraft-slicer-menu-pick-again-{}", std::process::id()));
+        let (program, found) = twin_parts(&root);
+        let prusa = program("opt/prusa/prusa-slicer");
+        let link = root.join("bin/prusa-slicer");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&prusa, &link).unwrap();
+        let link = link.to_str().unwrap().to_string();
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.slicer_menu.detected = vec![found("prusa", "PrusaSlicer", &prusa)];
+        app.preferences.custom_slicers = vec![link.clone(), prusa.clone()];
+        let mut k = sending(&prusa);
+        for picked in [&prusa, &link, &prusa] {
+            app.slicer_menu.picked = Some(picked.clone());
+            prepare_menu(&mut app, &mut k);
+            assert_eq!(k.slicer, prusa, "after picking {picked}");
+            assert_eq!(app.preferences.custom_slicers, [link.clone(), prusa.clone()]);
+        }
+        // A full list, the program the row is listed under the oldest: a new one pushes out the
+        // oldest other path.
+        let others: Vec<String> = (0..MAX_CUSTOM - 2).map(|i| format!("/nowhere/slicer-{i}")).collect();
+        app.preferences.custom_slicers = std::iter::once(link.clone()).chain(others.iter().cloned()).chain([prusa.clone()]).collect();
+        let newest = program("opt/other/other-slicer");
+        app.slicer_menu.picked = Some(newest.clone());
+        prepare_menu(&mut app, &mut k);
+        let list = &app.preferences.custom_slicers;
+        assert_eq!(list.len(), MAX_CUSTOM);
+        assert_eq!((list.first(), list.last()), (Some(&newest), Some(&prusa)));
+        assert!(!list.contains(&others[MAX_CUSTOM - 3]), "{list:?}");
+        assert_eq!(app.slicer_menu.key_for(&link).as_deref(), Some(prusa.as_str()));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

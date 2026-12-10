@@ -22,6 +22,21 @@ pub struct Pending {
     pub kept: Option<Arc<KeptResults>>,
 }
 
+/// The placements of the components picked in the Browser: what Delete takes for them. The
+/// design's own row has none.
+fn picked_occurrences(app: &SolveApp) -> impl Iterator<Item = u64> + '_ {
+    app.tree.picked_components.iter().filter_map(|c| app.session.doc.occurrence_of(*c).map(|o| o.id))
+}
+
+/// How many Browser picks (placements, canvases, joints) Delete would take beside the selection.
+/// A pick Delete leaves out, such as the design's own row or a canvas Undo removed, is not counted.
+pub(crate) fn picks_taken(app: &SolveApp) -> usize {
+    let doc = &app.session.doc;
+    let canvases = app.tree.picked_canvases.iter().filter(|id| doc.canvases.iter().any(|c| c.id == **id)).count();
+    let joints = app.tree.picked_joints.iter().filter(|id| doc.assembly.joints.iter().any(|j| j.id == **id)).count();
+    picked_occurrences(app).count() + canvases + joints
+}
+
 /// What Delete acts on now: the selection (bodies not locked), plus the components picked in
 /// the browser (their occurrences).
 pub fn selection_params(app: &SolveApp) -> Value {
@@ -40,7 +55,7 @@ pub fn selection_params(app: &SolveApp) -> Value {
             }
         }
     }
-    let occurrences: Vec<u64> = app.tree.picked_components.iter().filter_map(|c| app.session.doc.occurrence_of(*c).map(|o| o.id)).collect();
+    let occurrences: Vec<u64> = picked_occurrences(app).collect();
     // Undo can remove a canvas while its Browser selection survives.
     let canvases: Vec<u64> = app.tree.picked_canvases.iter().copied().filter(|id| app.session.doc.canvases.iter().any(|c| c.id == *id)).collect();
     // A whole-body selection is a scope: name it, not the 56,100 bodies it covers.

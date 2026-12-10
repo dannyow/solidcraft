@@ -1557,9 +1557,7 @@ fn construction_feature(app: &SolveApp, name: &str) -> Option<u64> {
 /// selection as its scope, picked components as their placements. Canvases and joints picked
 /// in the Browser count, as the Del key takes them too.
 pub(crate) fn delete_selected(app: &SolveApp, menu: &mut [Item]) {
-    let tree = &app.tree;
-    let picked = tree.picked_components.len() + tree.picked_canvases.len() + tree.picked_joints.len();
-    let several = app.session.all_bodies_selected() || app.session.selection.len() + picked > 1;
+    let several = app.session.all_bodies_selected() || app.session.selection.len() + crate::delete::picks_taken(app) > 1;
     if !several {
         return;
     }
@@ -1574,11 +1572,7 @@ pub(crate) fn delete_selected(app: &SolveApp, menu: &mut [Item]) {
 /// selection with [`delete_selected`], as the Del key does (#29449).
 fn in_mixed_selection(app: &SolveApp, id: u64) -> bool {
     let doc = &app.session.doc;
-    let tree = &app.tree;
-    let others = app.session.selection.iter().any(|sel| crate::timeline::feature_of_sel(doc, sel).is_none())
-        || !tree.picked_canvases.is_empty()
-        || !tree.picked_joints.is_empty()
-        || !tree.picked_components.is_empty();
+    let others = app.session.selection.iter().any(|sel| crate::timeline::feature_of_sel(doc, sel).is_none()) || crate::delete::picks_taken(app) > 0;
     others && crate::timeline::selected_feature_ids(app).contains(&id)
 }
 

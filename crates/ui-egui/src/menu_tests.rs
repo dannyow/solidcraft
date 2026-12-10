@@ -3102,6 +3102,10 @@ fn browser_delete_after_change_part_size_or_edit_gear_leaves_the_part() {
     h.app.run("select.set", json!({"items": [{"type": "feature", "id": sketch}]})).unwrap();
     let delete = find(&context_menu::items(&h.app, &Target::Sketch { id: sketch }), "Delete");
     assert_eq!(delete.params, Some(json!({"items": [{"type": "feature", "id": sketch}]})), "the sketch alone");
+    // The design's own row picked beside it is nothing Delete takes, so it makes no mixed selection.
+    h.app.tree.picked_components = vec![0];
+    let delete = find(&context_menu::items(&h.app, &Target::Sketch { id: sketch }), "Delete");
+    assert_eq!(delete.params, Some(json!({"items": [{"type": "feature", "id": sketch}]})), "the design row is not a placement");
 }
 
 /// G5-35: a plain click on a Browser row replaces the selection, a canvas picked before it too.

@@ -3266,6 +3266,21 @@ impl SolveApp {
     }
 
     fn start_with_variant_memory(&mut self, id: &str, remember_variant: bool, opener: Option<egui::Rect>, section_edit: bool) {
+        // Change Part Size and Edit Gear settle their part before any wait, so Esc or a new
+        // selection during the wait cannot change it.
+        dialogs_part_size::begin_start(self, id);
+        self.start_command(id, remember_variant, opener, section_edit);
+        dialogs_part_size::settle_start_part(self);
+    }
+
+    /// [`SolveApp::start`] for Change Part Size or Edit Gear on the part a menu named, already
+    /// in [`browser::TreeState::start_part`] ([`dialogs_part_size::start_on`]).
+    pub(crate) fn start_on_named_part(&mut self, id: &str) {
+        self.start_command(id, true, None, false);
+        dialogs_part_size::settle_start_part(self);
+    }
+
+    fn start_command(&mut self, id: &str, remember_variant: bool, opener: Option<egui::Rect>, section_edit: bool) {
         // A tool can be started outside the frame's scope (a direct `start`, a shortcut in
         // `logic`): build its hint in the user's language, not the thread default.
         let _language = solidcraft_ui_text::scope(&self.preferences.language);

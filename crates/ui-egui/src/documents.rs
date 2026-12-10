@@ -834,12 +834,15 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot, presenting: bool) -> DocSlot {
     out.session.crash_journal = false;
     put_view(app, slot.view);
     // The outgoing design's Browser picks went with its view, so Copy and Delete never act on
-    // them here. Shown as a tab, a design starts with nothing picked; drawn for its own view
-    // window (`presenting`), it keeps its picks, and so does the design shown in the main window.
-    // A part a menu's form waits to open on stays with its design, so that start still opens.
+    // them here. A tab switch drops the picks of both designs: shown as a tab, a design starts
+    // with nothing picked, and the design left behind takes none to its own view window, where
+    // Del would act on them unseen. Drawn for its view window (`presenting`), a design keeps the
+    // picks made there, and the design shown in the main window keeps its own. A part a start
+    // waits to open on stays with its design, so that start still opens.
     if !presenting {
         app.tree.clear_object_picks();
         app.tree.picked_view = None;
+        out.view.picks = Picks { start_part: out.view.picks.start_part, ..Picks::default() };
     }
     // Preferences the session holds go with the user, not the tab (#680).
     app.session.auto_project = out.session.auto_project;
@@ -6300,6 +6303,29 @@ mod tests {
         assert_eq!(app.tree.picked_links, [4]);
         assert_eq!(app.tree.picked_view.as_deref(), Some("View 1"));
         assert_eq!(app.tree.start_part, Some(("parts.resize", 7)));
+    }
+
+    /// A design left by a tab switch keeps none of its picks for its own view window, where Del
+    /// would act on them unseen; a part a start waits to open on stays with it.
+    #[test]
+    fn a_design_left_by_a_tab_switch_takes_no_picks_to_its_view_window() {
+        let mut app = app();
+        // A design with something in it: an empty one gives its tab to the next design opened.
+        app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let first = app.docs.active_tab();
+        app.tree.picked_components = vec![7];
+        app.tree.picked_canvases = vec![1];
+        app.tree.picked_joints = vec![2];
+        app.tree.picked_timeline_groups = vec![3];
+        app.tree.picked_links = vec![4];
+        app.tree.picked_view = Some("View 1".into());
+        app.tree.start_part = Some(("parts.resize", 7));
+        open_tab(&mut app, solidcraft_engine_app::session()).unwrap();
+        assert!(select_tab(&mut app, first), "the first design is drawn for its view window");
+        assert!(app.tree.picked_components.is_empty(), "Del there would delete the placement");
+        assert!(app.tree.picked_canvases.is_empty() && app.tree.picked_joints.is_empty() && app.tree.picked_timeline_groups.is_empty());
+        assert!(app.tree.picked_links.is_empty() && app.tree.picked_view.is_none());
+        assert_eq!(app.tree.start_part, Some(("parts.resize", 7)), "a waiting start keeps its part");
     }
 
     fn app() -> SolveApp {

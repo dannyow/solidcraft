@@ -207,23 +207,45 @@ pub fn open(app: &mut SolveApp, component: u64) {
 /// dropped once no start of `command` waits for it ([`settle_start_part`]).
 pub(crate) fn start_on(app: &mut SolveApp, component: u64, command: &'static str) {
     app.tree.start_part = Some((command, component));
-    app.start(command);
-    settle_start_part(app);
+    app.start_on_named_part(command);
 }
 
-/// Drop [`crate::browser::TreeState::start_part`] once its command no longer waits to start: it
-/// can wait for a feature editor's preparation or a sketch's rebuild, and another command
-/// started meanwhile takes its place. Checked after [`start_on`] and every frame.
+/// The commands that keep their part in [`crate::browser::TreeState::start_part`].
+const PART_STARTS: [&str; 2] = ["parts.resize", "gear.edit"];
+
+/// Settle the part a start of Change Part Size or Edit Gear opens on, before the start can wait
+/// for a feature editor, a sketch's rebuild or the Capture Position question. A start that
+/// resumes after such a wait keeps the part it settled; any other start, from the ribbon, a key
+/// or the command search, takes the part the selection or the Browser stands for now, and
+/// replaces a start of the same command still waiting.
+pub(crate) fn begin_start(app: &mut SolveApp, id: &str) {
+    let Some(command) = PART_STARTS.into_iter().find(|c| *c == id) else { return };
+    let resuming = app.tree.start_part.is_some_and(|(c, _)| c == command) && !waiting(app, command);
+    if resuming {
+        return;
+    }
+    let part = if command == "gear.edit" { crate::dialogs_gear::selected(app) } else { selected_component(app) };
+    app.tree.start_part = part.map(|component| (command, component));
+}
+
+/// A start of `command` waits for a feature editor's preparation, a sketch's rebuild or the
+/// answer to the Capture Position question.
+fn waiting(app: &SolveApp, command: &str) -> bool {
+    app.start_after_roll.as_ref().is_some_and(|(id, _)| id == command)
+        || app.pending_feature_edit.as_ref().is_some_and(|p| p.next_command() == Some(command))
+        || app.tree.capture_prompt.as_deref() == Some(command)
+}
+
+/// Drop [`crate::browser::TreeState::start_part`] once its command no longer waits to start:
+/// another command started meanwhile takes its place. Checked after each start and every frame.
 pub(crate) fn settle_start_part(app: &mut SolveApp) {
     let Some((command, _)) = app.tree.start_part else { return };
-    let waiting = app.start_after_roll.as_ref().is_some_and(|(id, _)| id == command)
-        || app.pending_feature_edit.as_ref().is_some_and(|p| p.next_command() == Some(command));
-    if !waiting {
+    if !waiting(app, command) {
         app.tree.start_part = None;
     }
 }
 
-/// The part Change Part Size opens on: the one its menu named, else the one the selection or
+/// The part Change Part Size opens on: the one its start settled, else the one the selection or
 /// the Browser stands for.
 fn start_component(app: &SolveApp) -> Option<u64> {
     match app.tree.start_part {
@@ -627,15 +649,71 @@ pub(crate) mod tests {
         assert!(h.app.tree.start_part.is_none());
     }
 
-    /// A part the user picked before choosing Change Part Size (the first click of a double-click
-    /// on its row) stays picked: the start does not use the Browser's picks.
+    /// Chosen from the ribbon on a part picked in the Browser while a sketch is open, Change Part
+    /// Size waits for the sketch's rebuild with that part settled. Esc meanwhile lets go of the
+    /// Browser's picks but leaves the waiting start its part, as it does for a menu's start.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn part_size_from_the_ribbon_keeps_its_part_through_esc_during_the_wait() {
+        let (mut h, sketch, _, nut) = sketch_with_later_box_and_nut();
+        h.app.edit_sketch(sketch);
+        h.app.run("sketch.rectangle.two_point", json!({"p0": [-30, -30], "p1": [-25, -25]})).unwrap();
+        h.app.session.clear_selection();
+        h.app.tree.picked_components = vec![nut];
+        h.app.start("parts.resize");
+        assert!(h.app.start_after_roll.is_some(), "the start waits for the sketch");
+        assert_eq!(h.app.tree.start_part, Some(("parts.resize", nut)), "the part is settled when the start begins");
+        h.step(&json!({"key": "Escape"})).unwrap();
+        assert!(h.app.tree.picked_components.is_empty(), "Esc lets go of the Browser's picks");
+        frames_until_the_form_opens(&mut h);
+        assert_eq!(editor(&h.app).component, nut, "{:?}", h.app.status);
+    }
+
+    /// Started again from the ribbon while a menu's start still waits, Change Part Size opens on
+    /// what the user picked since, not on the part the waiting start named.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn part_size_started_again_while_a_menu_start_waits_opens_on_the_new_pick() {
+        let (mut h, sketch, boxed, nut) = sketch_with_later_box_and_nut();
+        let other =
+            h.app.run("parts.insert", json!({"family": "hex_nut", "size": "M8", "point": [80, 0, 0]})).unwrap()["component"].as_u64().unwrap();
+        h.app.edit_sketch(sketch);
+        h.app.edit_feature(boxed);
+        open(&mut h.app, nut);
+        assert_eq!(h.app.tree.start_part, Some(("parts.resize", nut)), "the menu's start waits");
+        h.app.tree.picked_components = vec![other];
+        h.app.start("parts.resize");
+        assert_eq!(h.app.tree.start_part, Some(("parts.resize", other)), "the new start replaces it");
+        frames_until_the_form_opens(&mut h);
+        assert_eq!(editor(&h.app).component, other, "{:?}", h.app.status);
+    }
+
+    /// Chosen from a part's menu after a component was moved without Capture Position, Change
+    /// Part Size asks first, and the answer's start opens on that part.
+    #[test]
+    fn part_size_from_a_menu_opens_after_the_capture_position_question() {
+        let (mut app, id) = part("hex_nut", "M5", None);
+        let occurrence = app.session.doc.occurrences.iter().find(|o| o.component == id).map(|o| o.id).unwrap();
+        app.run("occurrence.ground", json!({"occurrence": occurrence, "grounded": false})).unwrap();
+        app.run("occurrence.move", json!({"occurrence": occurrence, "translate": [10, 0, 0], "capture": false})).unwrap();
+        open(&mut app, id);
+        assert_eq!(app.tree.capture_prompt.as_deref(), Some("parts.resize"), "asks first");
+        assert_eq!(app.tree.start_part, Some(("parts.resize", id)), "the part waits with the question");
+        crate::browser::answer_capture(&mut app, "capture").unwrap();
+        assert_eq!(editor(&app).component, id, "{:?}", app.status);
+        assert!(app.tree.start_part.is_none());
+    }
+
+    /// A part the user picked before choosing Change Part Size on another part stays picked, and
+    /// the form opens on the part the menu named: the start does not use the Browser's picks.
     #[test]
     fn part_size_from_a_menu_keeps_what_the_user_picked() {
         let (mut app, id) = part("hex_nut", "M5", None);
-        app.tree.picked_components = vec![id];
+        let picked = app.run("parts.insert", json!({"family": "hex_nut", "size": "M8", "point": [60, 0, 0]})).unwrap()["component"].as_u64().unwrap();
+        app.tree.picked_components = vec![picked];
         open(&mut app, id);
         assert_eq!(editor(&app).component, id);
-        assert_eq!(app.tree.picked_components, [id], "the row keeps its highlight");
+        assert_eq!(app.tree.picked_components, [picked], "the picked row keeps its highlight");
         assert!(app.tree.start_part.is_none());
     }
 

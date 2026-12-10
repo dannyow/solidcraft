@@ -403,9 +403,10 @@ pub struct TreeState {
     pub(crate) links: crate::browser_links::LinkBadges,
     /// Components picked in the tree (they have no viewport selection).
     pub picked_components: Vec<u64>,
-    /// The part a form started from its menu opens on (Change Part Size, Edit Gear), with the
-    /// command, until that start has run ([`crate::dialogs_part_size::start_on`]). Its own field,
-    /// so the start never borrows the Browser's picks.
+    /// The part a start of Change Part Size or Edit Gear opens on, with the command, settled when
+    /// the start begins and kept while it waits ([`crate::dialogs_part_size::begin_start`],
+    /// [`crate::dialogs_part_size::start_on`]). Its own field, so a menu's start never borrows
+    /// the Browser's picks and Esc dropping them during the wait leaves the start its part.
     pub(crate) start_part: Option<(&'static str, u64)>,
     /// The last folder label clicked, for V; independent of the geometry selection.
     picked_folder: Option<FolderPick>,
@@ -3485,7 +3486,10 @@ fn canvas_rows(app: &mut SolveApp, rows: &mut Rows<'_>, depth: usize, acts: &mut
         }
         inline_rename(app, rows.ui(), r.name_at(), &name);
         if let Some(p) = r.secondary {
+            // A right-click outside the selection picks the canvas alone, as a plain click does.
             if !selected {
+                app.tree.clear_object_picks();
+                let _ = app.run("select.clear", json!({}));
                 app.tree.picked_canvases = vec![id];
             }
             acts.menu = Some((p, Target::Canvas { id }));
@@ -3643,8 +3647,8 @@ pub(crate) fn pick_sketch_into_dialog(app: &mut SolveApp, id: u64) -> bool {
 
 /// Browser picks go only into compatible active dialog inputs. Outside a dialog, planes and
 /// axes become the selection; body rows use the ordinary Ctrl/Shift-aware selection path.
-/// `plain`: clicked with no Ctrl, Command or Shift, so the click replaces what was picked.
-fn pick_from_browser(app: &mut SolveApp, x: Sel, plain: bool) {
+/// `replaces`: clicked without Ctrl (plain or Shift), so the click replaces what was picked.
+fn pick_from_browser(app: &mut SolveApp, x: Sel, replaces: bool) {
     // The chat's picker takes a body into Bodies whichever list is active (#11318).
     if let (Sel::Body { .. }, Some(d)) = (&x, app.dialog.as_mut()) {
         d.activate_input_taking(crate::selection::BODIES);
@@ -3684,9 +3688,9 @@ fn pick_from_browser(app: &mut SolveApp, x: Sel, plain: bool) {
         app.dialog = Some(d);
         return;
     }
-    // A plain click on a construction row replaces the selection and the Browser's picks, as on
-    // any other row; with Ctrl or Shift the picks stay.
-    if plain {
+    // A click on a construction row replaces the selection and the Browser's picks, as on any
+    // other row; with Ctrl the picks stay.
+    if replaces {
         app.tree.clear_object_picks();
     }
     let _ = app.run("select.set", json!({ "items": [x] }));
@@ -4479,8 +4483,9 @@ fn entry_row(
         // asking for the rows between this one and the anchor.
         if folder == "construction" || (folder == "bodies" && !shift && app.dialog.is_some()) {
             if let Some(s) = e.sel.clone() {
-                let plain = !rows.ui().input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
-                pick_from_browser(app, s, plain);
+                // As on the other rows: Ctrl keeps the picks, a plain click or Shift replaces them.
+                let replaces = !matches!(r.how, Some(How::Toggle | How::RangeAdd(_)));
+                pick_from_browser(app, s, replaces);
             }
         } else if folder == "sketches"
             && !rows.ui().input(|i| i.modifiers.any())

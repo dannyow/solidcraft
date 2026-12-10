@@ -3034,13 +3034,30 @@ fn browser_delete_after_change_part_size_or_edit_gear_leaves_the_part() {
 
 /// A plain click on a Browser row replaces the selection, and with it the canvases, joints,
 /// components, History folders and motion links picked before it: a feature or body row, a Shift
-/// range, a construction plane row, the design's own row, a right-click outside the selection,
-/// and Esc with nothing to cancel, in an open sketch too. A canvas left picked was deleted by the
-/// next Del with the clicked item, and a History folder left picked was ungrouped instead. Ctrl
-/// on a construction row keeps the picks.
+/// range, a construction plane row (Shift too), a canvas row, the design's own row, a right-click
+/// outside the selection on a body, placement or canvas row, and Esc with nothing to cancel, in
+/// an open sketch too. A canvas left picked was deleted by the next Del with the clicked item,
+/// and a History folder left picked was ungrouped instead. Ctrl on a construction row keeps the
+/// picks.
 #[test]
 fn browser_plain_row_click_drops_a_picked_canvas() {
     let (mut h, sketch) = bodies_and_sketch();
+    // A screw on a cylindrical joint between two parts: a joint and a motion link that stay
+    // picked while they exist (the Browser drops picks of joints and links a design lacks).
+    for (name, base, radius) in [("Base", [100, -30, -20], 2), ("Nut", [100, 30, 0], 3)] {
+        h.app.run("component.activate", json!({"component": "root"})).unwrap();
+        h.app.run("component.create", json!({ "name": name })).unwrap();
+        h.app.run("solid.cylinder", json!({"base": base, "axis": [0, 0, 1], "radius": radius, "height": 5})).unwrap();
+    }
+    h.app.run("component.activate", json!({"component": "root"})).unwrap();
+    h.app.run("occurrence.ground", json!({"occurrence": "Base:1", "grounded": true})).unwrap();
+    let at = |o: &str| json!({"occurrence": o, "point": [100, 30, 0], "z": [0, 0, 1]});
+    let joint =
+        h.app.run("joint.create", json!({"type": "cylindrical", "a": at("Base"), "b": at("Nut"), "flip": true, "name": "Slide"})).unwrap()["joint"]
+            .as_u64()
+            .unwrap();
+    h.app.run("joint.screw", json!({"joint": joint, "pitch": "1.5 mm", "reverse": false})).unwrap();
+    assert_eq!(h.app.session.doc.assembly.links.len(), 1, "a motion link");
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     png.extend(2u32.to_be_bytes());
     png.extend(2u32.to_be_bytes());
@@ -3054,7 +3071,7 @@ fn browser_plain_row_click_drops_a_picked_canvas() {
     h.settle();
     let pick = |h: &mut crate::scenario::Harness| {
         h.app.tree.picked_canvases = vec![canvas];
-        h.app.tree.picked_joints = vec![999];
+        h.app.tree.picked_joints = vec![joint];
         h.app.tree.picked_timeline_groups = vec![998];
         h.app.tree.picked_links = vec![0];
     };
@@ -3102,6 +3119,10 @@ fn browser_plain_row_click_drops_a_picked_canvas() {
     );
     dropped(&h, "construction plane row", &mut kept);
     pick(&mut h);
+    h.step(&json!({"click": {"handle": "row:WorkPlane"}, "shift": true})).unwrap();
+    h.frames(2);
+    dropped(&h, "Shift on a construction row", &mut kept);
+    pick(&mut h);
     h.step(&json!({"click": {"handle": "row:WorkPlane"}, "ctrl": true})).unwrap();
     h.frames(2);
     if h.app.tree.picked_canvases != [canvas] {
@@ -3120,6 +3141,46 @@ fn browser_plain_row_click_drops_a_picked_canvas() {
         kept.push("right-click outside the selection kept the design row");
     }
     dropped(&h, "right-click outside the selection", &mut kept);
+    context_menu::close(&mut h.app);
+    h.frames(2);
+    // A placement row's right-click outside the selection selects the placement alone.
+    pick(&mut h);
+    h.step(&json!({"click": {"handle": "row:Nut:1"}, "button": "right"})).unwrap();
+    h.frames(2);
+    assert!(matches!(h.app.session.selection.as_slice(), [solidcraft_engine::Sel::Occurrence { .. }]), "{:?}", h.app.session.selection);
+    dropped(&h, "right-click on a placement row", &mut kept);
+    context_menu::close(&mut h.app);
+    h.frames(2);
+    // A canvas row: a plain click picks the canvas alone, and so does a right-click outside the
+    // selection, with a body selected and the design row picked before it.
+    let canvas_row = format!("row:{}", h.app.session.doc.canvases.iter().find(|c| c.id == canvas).map(|c| c.name.clone()).unwrap());
+    h.app.tree.expanded.insert("canvases".into());
+    h.settle();
+    let canvas_alone = |h: &crate::scenario::Harness, case: &'static str, kept: &mut Vec<&'static str>| {
+        if h.app.tree.picked_canvases != [canvas]
+            || !h.app.tree.picked_components.is_empty()
+            || !h.app.tree.picked_joints.is_empty()
+            || !h.app.tree.picked_timeline_groups.is_empty()
+            || !h.app.tree.picked_links.is_empty()
+            || !h.app.session.selection.is_empty()
+        {
+            kept.push(case);
+        }
+    };
+    pick(&mut h);
+    h.app.tree.picked_canvases.clear();
+    h.app.tree.picked_components = vec![0];
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}]})).unwrap();
+    h.step(&json!({"click": {"handle": canvas_row.clone()}})).unwrap();
+    h.frames(2);
+    canvas_alone(&h, "canvas row", &mut kept);
+    pick(&mut h);
+    h.app.tree.picked_canvases.clear();
+    h.app.tree.picked_components = vec![0];
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}]})).unwrap();
+    h.step(&json!({"click": {"handle": canvas_row}, "button": "right"})).unwrap();
+    h.frames(2);
+    canvas_alone(&h, "right-click on a canvas row", &mut kept);
     context_menu::close(&mut h.app);
     h.frames(2);
     pick(&mut h);

@@ -130,7 +130,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     match id {
         "gear.insert" => Some((Kind::Gear(Gear::new()), vec![])),
         "gear.edit" => {
-            // The gear its menu named ([`crate::dialogs_part_size::start_on`]), else the selected one.
+            // The gear its start settled ([`crate::dialogs_part_size::begin_start`]), else the selected one.
             let component = match app.tree.start_part {
                 Some(("gear.edit", component)) => component,
                 _ => selected(app)?,
@@ -345,6 +345,31 @@ mod tests {
         let Some(Kind::Gear(g)) = h.app.dialog.as_ref().map(|d| d.kind.clone()) else { panic!("no gear form: {:?}", h.app.status) };
         assert_eq!(g.component, Some(component));
         assert!(h.app.tree.start_part.is_none());
+    }
+
+    /// Edit Gear opened from a gear's menu while an edited sketch still has a rebuild ahead opens
+    /// at once on that gear: unlike Change Part Size it does not wait for the rebuild, and it
+    /// leaves no part behind for a later start.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn edit_gear_from_a_menu_in_an_edited_sketch_opens_on_that_gear() {
+        let mut h = Harness::new();
+        h.app.start("gear.insert");
+        h.frames(3);
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.settle();
+        let (component, _) = gear(&h).expect("a gear");
+        let sketch = h.app.run("sketch.create", json!({"plane": "XY"})).unwrap()["sketch"].as_u64().unwrap();
+        h.app.run("sketch.rectangle.two_point", json!({"p0": [60, 60], "p1": [65, 65]})).unwrap();
+        h.app.run("sketch.finish", json!({})).unwrap();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [80, 0, 0]})).unwrap();
+        h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+        h.app.edit_sketch(sketch);
+        h.app.run("sketch.rectangle.two_point", json!({"p0": [70, 70], "p1": [75, 75]})).unwrap();
+        open(&mut h.app, component);
+        let Some(Kind::Gear(g)) = h.app.dialog.as_ref().map(|d| d.kind.clone()) else { panic!("no gear form: {:?}", h.app.status) };
+        assert_eq!(g.component, Some(component));
+        assert!(h.app.tree.start_part.is_none() && h.app.tree.picked_components.is_empty());
     }
 
     /// The Insert Gear form builds a gear from the values set in it, in one undo step.

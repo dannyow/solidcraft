@@ -8,7 +8,9 @@
 //! and is not picked, with a reason. Once the picks say what it measures, the
 //! dimension follows the pointer until a click on the sheet, or Enter, places it, horizontal, vertical or
 //! aligned by where the pointer is ([`linear_axis`], the sketch tool's rule) and
-//! an angle in the sector the pointer is in ([`in_sector`]). A click on another
+//! an angle in the sector the pointer is in ([`in_sector`]). A lone slanted edge placed across from
+//! itself on a side where another line meets one of its ends is the angle against that line
+//! ([`meeting_angle`]). A click on another
 //! edge of the same view while one is picked takes it as the second pick.
 //!
 //! A drawing's dimensions are reference dimensions: each measures the view as it shows the model
@@ -150,6 +152,10 @@ pub(crate) struct Picked {
     /// outline whose face is on another surface (a torus) is not picked. None for an edge, a hover,
     /// or a face that couldn't be read, which goes on as a cylinder's so the engine says why.
     round: Option<RoundFace>,
+    /// For a slanted straight edge, the straight lines of its view that meet one of its ends at an
+    /// angle, read once at the click ([`with_meeting`]): what the pointer's side measures the edge's
+    /// angle against ([`meeting_angle`]). Empty for any other pick and for a hover.
+    meeting: Vec<Picked>,
     /// For an outline of a cone, which of its silhouettes the stroke is and the cone's axis on
     /// paper, read once at the click ([`with_outline`]): which side of the stroke the pointer is on
     /// chooses the included angle or this silhouette's against the axis ([`outline_kind`]).
@@ -288,6 +294,16 @@ fn smaller_angle(a: [Vec2; 2], b: [Vec2; 2]) -> Option<(Vec2, Vec2, f64)> {
     Some((vertex, d0, cross.abs().det_atan2(from_a.dot(from_b))))
 }
 
+impl Shape {
+    /// A straight shape's ends; any other shape's are none, so both at the origin.
+    fn straight_ends(self) -> [Vec2; 2] {
+        match self {
+            Shape::Straight(ends) => ends,
+            _ => [Vec2::ZERO; 2],
+        }
+    }
+}
+
 impl Picked {
     fn index(&self) -> usize {
         match self.of {
@@ -380,7 +396,10 @@ pub(crate) fn kind_for(app: &SolveApp, picks: &[Picked], at: Vec2) -> Option<Val
     let at = picks.first()?.turn.back(at);
     Some(match picks {
         [one] => match one.on_view() {
-            Shape::Straight([a, b]) => json!({"length": {"edge": one.edge(), "direction": axis_name(linear_axis(a, b, at))}}),
+            Shape::Straight([a, b]) => match meeting_angle(one, at) {
+                Some(angle) => angle,
+                None => json!({"length": {"edge": one.edge(), "direction": axis_name(linear_axis(a, b, at))}}),
+            },
             Shape::Round(_) => json!({"radial": {"edge": one.edge()}}),
             Shape::Other => return None,
         },
@@ -467,9 +486,12 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
     let picked = app.drawing_workspace.dimension.as_ref().is_some_and(|draft| !draft.picks.is_empty());
     let refused = refusal(app).map(str::to_owned);
     let waits = app.drawing_workspace.dimension.as_ref().is_some_and(Draft::waits_for_second);
+    // A lone slanted edge with a line meeting it says that a corner gives the angle ([`meeting_angle`]).
+    let corner = app.drawing_workspace.dimension.as_ref().is_some_and(|draft| matches!(draft.picks.as_slice(), [one] if !one.meeting.is_empty()));
     let key = match (picked, &refused) {
         (true, Some(_)) => "ui.drawing_dimension_tool.refused",
         (true, None) if waits => "ui.drawing_dimension_tool.second",
+        (true, None) if corner => "ui.drawing_dimension_tool.place_corner",
         (true, None) => "ui.drawing_dimension_tool.place",
         (false, _) => "ui.drawing_dimension_tool.pick",
     };
@@ -537,6 +559,7 @@ fn pick(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw: bool) -> R
             turn: hit.turn,
             outline: None,
             round: None,
+            meeting: Vec::new(),
             cone: None,
         },
     )))
@@ -551,6 +574,90 @@ fn with_outline(app: &SolveApp, view: u64, picked: Picked) -> Picked {
     let at = picked.stroke.first().map(|seg| seg.point_at(0.5));
     let read = at.and_then(|at| solidcraft_engine::cmd::drawing_picked_outline(&app.session, view, &picked.body, face, &picked.path, at));
     Picked { outline: read.and_then(|r| r.outline), round: read.map(|r| r.round), cone: read.and_then(|r| r.cone), ..picked }
+}
+
+/// How near on paper, in millimetres, a line's end must be to a picked edge's end to meet it.
+const MEETS_MM: f64 = 0.01;
+
+/// `picked` with the lines meeting its ends read ([`Picked::meeting`]), when it is a slanted straight
+/// edge: straight lines of the same view, not parallel to it, that start or end where it does.
+fn with_meeting(app: &mut SolveApp, sheet: u64, view: u64, picked: Picked) -> Picked {
+    let (Of::Edge(_), Shape::Straight([a, b])) = (picked.of, picked.shape) else { return picked };
+    let ([va, vb], Some(dir)) = (picked.on_view().straight_ends(), (b - a).normalized()) else { return picked };
+    if overall_direction(va, vb).is_some() {
+        return picked;
+    }
+    let mut meeting: Vec<Picked> = Vec::new();
+    for end in [a, b] {
+        let Ok(lines) = drawing_scene::lines_ending_at(&mut app.session, sheet, view, end, MEETS_MM) else { continue };
+        for hit in lines {
+            let of = match hit.source {
+                Source::Edge { edge, .. } => Of::Edge(edge),
+                Source::Silhouette { face } => Of::Outline(face),
+            };
+            let line = Picked {
+                body: hit.body.body,
+                of,
+                path: hit.body.path,
+                shape: shape_of(&hit.path),
+                stroke: hit.path,
+                turn: hit.turn,
+                outline: None,
+                round: None,
+                meeting: Vec::new(),
+                cone: None,
+            };
+            let Shape::Straight([p, q]) = line.shape else { continue };
+            let parallel = (q - p).normalized().is_none_or(|d| dir.perp().dot(d).abs() < PARALLEL);
+            if !parallel && !line.same(&picked) && !meeting.iter().any(|m| m.same(&line)) {
+                meeting.push(line);
+            }
+        }
+    }
+    Picked { meeting, ..picked }
+}
+
+/// The angle a lone slanted edge makes with the pointer at `at` (on the view's own axes), when the
+/// pointer is across from the edge (where it would otherwise be the edge's length) on a side where
+/// a line meets one of its ends: the angle against that line, the one meeting the end nearer the
+/// pointer. The angle's sector then follows the pointer as for two picked lines. None on a side no
+/// line meets, which keeps the length. An edge with lines meeting it on both sides (a slanted step
+/// between two floors) keeps its length across from its middle third, and its end thirds give the
+/// angles.
+fn meeting_angle(one: &Picked, at: Vec2) -> Option<Value> {
+    let [a, b] = one.on_view().straight_ends();
+    let d = b - a;
+    let len = d.len();
+    let along = (at - a).dot(d) / len;
+    let margin = len / 10.0;
+    if one.meeting.is_empty() || !(-margin..=len + margin).contains(&along) {
+        return None;
+    }
+    let side = d.perp().dot(at - a).signum();
+    let mut best: Option<(f64, &Picked, [Vec2; 2])> = None;
+    let mut sides = [false; 2];
+    for line in &one.meeting {
+        let [p, q] = line.on_view().straight_ends();
+        // The end it shares with the edge, and its other end, which says the side it is on.
+        let (shared, far) = if p.dist(a).min(p.dist(b)) <= q.dist(a).min(q.dist(b)) { (p, q) } else { (q, p) };
+        let its_side = d.perp().dot(far - a).signum();
+        sides[usize::from(its_side > 0.0)] = true;
+        if its_side != side {
+            continue;
+        }
+        let near = shared.dist(at);
+        if best.is_none_or(|(n, ..)| near < n) {
+            best = Some((near, line, [p, q]));
+        }
+    }
+    if sides == [true; 2] && (len / 3.0..=2.0 * len / 3.0).contains(&along) {
+        return None;
+    }
+    let (_, line, ends) = best?;
+    let (vertex, d0, sweep) = smaller_angle([a, b], ends)?;
+    let t = at - vertex;
+    let other_side = !(in_sector(d0, sweep, t) || in_sector(-d0, sweep, t));
+    Some(json!({"angle": {"a": one.edge(), "b": line.edge(), "other_side": other_side}}))
 }
 
 /// The overall size of the body of a lone straight edge, when the draft asks for it: along the edge,
@@ -711,6 +818,9 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
             hit => hit,
         };
         let hit = hit.map(|(view, picked)| (view, with_outline(app, view, picked)));
+        // Only a first pick reads the lines meeting it: a second makes the dimension of the two.
+        let first = draft.is_none();
+        let hit = hit.map(|(view, picked)| (view, if first { with_meeting(app, sheet, view, picked) } else { picked }));
         // An outline of a face on a surface the tool reads no size off (a torus) has none of its own
         // and pairs with no second line: the click ends there, the picks stay, nothing is placed, and
         // the status bar says why.
@@ -830,6 +940,7 @@ mod tests {
             turn: Turn::default(),
             outline: None,
             round: None,
+            meeting: Vec::new(),
             cone: None,
         };
         add(&mut app, &view, json!({"length": {"edge": picked.edge()}})).unwrap();
@@ -852,6 +963,7 @@ mod tests {
             turn: Turn::default(),
             outline: None,
             round: None,
+            meeting: Vec::new(),
             cone: None,
         };
         let line = |z: f64| Shape::Straight([Vec2::new(0.0, z), Vec2::new(20.0, z)]);
@@ -895,6 +1007,7 @@ mod tests {
             turn: Turn::default(),
             outline: None,
             round: None,
+            meeting: Vec::new(),
             cone: None,
         };
         let line = |z: f64| Shape::Straight([Vec2::new(0.0, z), Vec2::new(20.0, z)]);
@@ -947,6 +1060,7 @@ mod tests {
                 turn: Turn::default(),
                 outline: None,
                 round: None,
+                meeting: Vec::new(),
                 cone: None,
             },
             Picked {
@@ -958,6 +1072,7 @@ mod tests {
                 turn: Turn::default(),
                 outline: None,
                 round: None,
+                meeting: Vec::new(),
                 cone: None,
             },
         ];
@@ -1001,6 +1116,7 @@ mod tests {
             turn: Turn::default(),
             outline: None,
             round: None,
+            meeting: Vec::new(),
             cone: None,
         };
 

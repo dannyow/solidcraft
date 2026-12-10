@@ -1556,7 +1556,7 @@ fn construction_feature(app: &SolveApp, name: &str) -> Option<u64> {
 /// with the parameters the Del key sends (#29449): locked bodies left out, a whole-body
 /// selection as its scope, picked components as their placements. Canvases and joints picked
 /// in the Browser count, as the Del key takes them too.
-fn delete_selected(app: &SolveApp, menu: &mut [Item]) {
+pub(crate) fn delete_selected(app: &SolveApp, menu: &mut [Item]) {
     let tree = &app.tree;
     let picked = tree.picked_components.len() + tree.picked_canvases.len() + tree.picked_joints.len();
     let several = app.session.all_bodies_selected() || app.session.selection.len() + picked > 1;
@@ -1854,6 +1854,11 @@ fn plane_items(app: &SolveApp, id: u64) -> Vec<Item> {
         zoom_item(vec![Sel::Feature { id }], true),
         act("ui.findTimeline", "Find in Timeline", "rollback").with(json!({ "feature": id })),
     ]);
+    // A selected plane, axis or point in a selection of more than one: Delete takes what the Del
+    // key takes.
+    if crate::timeline::selected_feature_ids(app).contains(&id) {
+        delete_selected(app, &mut items);
+    }
     items
 }
 
@@ -1901,7 +1906,7 @@ fn joint_items(app: &SolveApp, id: u64) -> Vec<Item> {
         joints = vec![id];
     }
     let hidden = !joints.iter().any(|j| app.session.joint_visible(*j));
-    vec![
+    let mut items = vec![
         // A constraint is changed in Constrain, under its rule's icon (#6061).
         match j.constraint {
             Some(c) => act("ui.editJoint", "Edit Constraint", crate::dialogs_constrain::rule_icon(c)),
@@ -1919,7 +1924,12 @@ fn joint_items(app: &SolveApp, id: u64) -> Vec<Item> {
         Item::sep(),
         // Hiding a joint hides only its glyph: it still constrains and moves the parts.
         act("browser.visibility", "Show/Hide", "eye").key("V").with(json!({ "joints": joints, "visible": hidden })),
-    ]
+    ];
+    // A picked joint in a selection of more than one: Delete takes what the Del key takes.
+    if app.tree.picked_joints.contains(&id) {
+        delete_selected(app, &mut items);
+    }
+    items
 }
 
 /// The menu of a motion link's browser row: the Edit dialog opens on the link's kind with its

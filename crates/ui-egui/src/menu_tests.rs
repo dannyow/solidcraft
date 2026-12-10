@@ -3126,6 +3126,83 @@ fn browser_plain_row_click_drops_a_picked_canvas() {
     assert_eq!(crate::delete::selection_params(&h.app)["canvases"], json!([]));
 }
 
+/// #29449: Delete on a picked canvas's row, with a body selected beside it, deletes both as the
+/// Del key does, in one undo step; a locked canvas keeps its own Delete, off.
+#[test]
+fn browser_canvas_delete_takes_a_selected_body_with_it() {
+    let (mut h, _) = bodies_and_sketch();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(2u32.to_be_bytes());
+    png.extend(2u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let data = crate::scenario::image_file(&png);
+    let canvas = h.app.run("canvas.insert", json!({"path": data, "plane": "XY", "width": 40})).unwrap()["canvas"].as_u64().unwrap();
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}]})).unwrap();
+    h.app.tree.picked_canvases = vec![canvas];
+    delete_from_menu(&mut h, &Target::Canvas { id: canvas });
+    assert_eq!(shown_bodies(&h.app, &["One", "Two"]), ["Two"], "{:?}", h.app.status);
+    assert!(h.app.session.doc.canvases.is_empty());
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+    assert_eq!(shown_bodies(&h.app, &["One", "Two"]), ["One", "Two"], "one Undo");
+    assert_eq!(h.app.session.doc.canvases.len(), 1, "Undo brings the canvas back");
+    h.app.run("canvas.edit", json!({"canvas": canvas, "locked": true})).unwrap();
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}]})).unwrap();
+    h.app.tree.picked_canvases = vec![canvas];
+    let delete = find(&context_menu::items(&h.app, &Target::Canvas { id: canvas }), "Delete");
+    assert!(!delete.enabled, "a locked canvas keeps its own Delete, off");
+    assert_eq!(delete.params, Some(json!({"canvases": [canvas]})));
+}
+
+/// #29449: Delete on a picked joint's row, with a body selected beside it, deletes both as the
+/// Del key does, in one undo step.
+#[test]
+fn browser_joint_delete_takes_a_selected_body_with_it() {
+    let mut h = crate::scenario::Harness::new();
+    for (name, x) in [("A", 0), ("B", 20)] {
+        h.app.run("component.activate", json!({"component": "root"})).unwrap();
+        h.app.run("component.create", json!({"name": name, "grounded": false})).unwrap();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [x, 0, 0]})).unwrap();
+    }
+    h.app.run("component.activate", json!({"component": "root"})).unwrap();
+    let joint =
+        h.app.run("joint.create", json!({"type": "rigid", "name": "Glue", "a": {"face": [5, 5, 10]}, "b": {"face": [25, 5, 0]}})).unwrap()["joint"]
+            .as_u64()
+            .unwrap();
+    h.app.run("solid.box", json!({"body_name": "Loose", "length": 10, "width": 10, "height": 10, "corner": [60, 0, 0], "operation": "new"})).unwrap();
+    h.frames(2);
+    let has_joint = |h: &crate::scenario::Harness| h.app.session.doc.assembly.joints.iter().any(|j| j.id == joint);
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "Loose"}]})).unwrap();
+    h.app.tree.picked_joints = vec![joint];
+    delete_from_menu(&mut h, &Target::Joint { id: joint });
+    assert!(shown_bodies(&h.app, &["Loose"]).is_empty(), "{:?}", h.app.status);
+    assert!(!has_joint(&h));
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+    assert_eq!(shown_bodies(&h.app, &["Loose"]), ["Loose"], "one Undo");
+    assert!(has_joint(&h), "Undo brings the joint back");
+}
+
+/// #29449: Delete on a selected construction plane's row, with a body selected beside it,
+/// deletes both as the Del key does, in one undo step; alone, the plane deletes only itself.
+#[test]
+fn browser_plane_delete_takes_a_selected_body_with_it() {
+    let (mut h, _) = bodies_and_sketch();
+    h.app.run("construct.plane.offset", json!({"base": "XY", "offset": 30, "name": "Lid"})).unwrap();
+    let plane = h.app.session.doc.find_feature("Lid").map(|f| f.id).unwrap();
+    h.frames(2);
+    let alone = find(&context_menu::items(&h.app, &Target::Plane { id: plane }), "Delete");
+    assert_eq!(alone.params, Some(json!({"items": [{"type": "feature", "id": plane}]})));
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}, {"type": "feature", "id": plane}]})).unwrap();
+    delete_from_menu(&mut h, &Target::Plane { id: plane });
+    assert_eq!(shown_bodies(&h.app, &["One", "Two"]), ["Two"], "{:?}", h.app.status);
+    assert!(h.app.session.doc.feature(plane).is_none());
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+    assert_eq!(shown_bodies(&h.app, &["One", "Two"]), ["One", "Two"], "one Undo");
+    assert!(h.app.session.doc.feature(plane).is_some(), "Undo brings the plane back");
+}
+
 /// #29449: Remove on a selected Browser body removes every selected body that is not locked, in
 /// one step; a row outside the selection removes only itself.
 #[test]

@@ -3498,7 +3498,7 @@ pub fn canvas_items(app: &SolveApp, id: u64) -> Vec<Item> {
         .filter(|c| c.anchor.is_some())
         .map(|c| crate::browser_canvas::lost_frame(&app.session.doc, c).unwrap_or_else(|| tr!("browser.canvas_anchored").to_string()));
     let placed = why.clone().or(follows);
-    vec![
+    let mut items = vec![
         Item::action("ui.editCanvas", "Edit Canvas", "canvas").with(json!({ "canvas": id })).off_because(why.clone()),
         Item::action("ui.calibrateCanvas", "Calibrate", "measure").with(json!({ "canvas": id })).off_because(placed.clone()),
         Item::action("ui.straightenCanvas", "Straighten", "canvas").with(json!({ "canvas": id })).off_because(placed.clone()),
@@ -3511,7 +3511,13 @@ pub fn canvas_items(app: &SolveApp, id: u64) -> Vec<Item> {
         Item::action("ui.canvasLocked", if locked { "Unlock" } else { "Lock" }, "ground").with(json!({ "canvas": id, "locked": !locked })),
         Item::sep(),
         Item::action("ui.canvasVisible", "Show/Hide", "eye").key("V").with(json!({ "canvas": id, "visible": !visible })),
-    ]
+    ];
+    // A picked canvas in a selection of more than one: Delete takes what the Del key takes. A
+    // locked one keeps its own Delete, off with the reason.
+    if !locked && app.tree.picked_canvases.contains(&id) {
+        crate::context_menu::delete_selected(app, &mut items);
+    }
+    items
 }
 
 /// Editing a canvas (position, size, angle, opacity, flip), calibrating it (two points on

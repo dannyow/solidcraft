@@ -1023,8 +1023,14 @@ fn resolve_in(detected: Vec<Slicer>, chosen: &[String], spec: &str) -> Option<Sl
     if let [only] = by_path.as_slice() {
         return detected.into_iter().nth(*only);
     }
+    // A program the user added, by its path or by its name; one that is a found install is that
+    // found slicer, by whichever of the two a script names it.
     let picked = chosen.iter().filter_map(|p| custom(p).map(|s| (p, s)));
-    picked.into_iter().find(|(p, s)| p.as_str() == spec || (!wanted.is_empty() && named(s))).map(|(_, s)| s)
+    let added = picked.into_iter().find(|(p, s)| p.as_str() == spec || (!wanted.is_empty() && named(s))).map(|(_, s)| s)?;
+    match found_install(&detected, &added) {
+        Some(i) => detected.into_iter().nth(i),
+        None => Some(added),
+    }
 }
 
 /// `args` with the file added: at the end, or inside the `@@ … @@` pair of a Flatpak command, which
@@ -2177,6 +2183,9 @@ mod tests {
         let sent = |spec: &str| resolve_in(found.clone(), &chosen, spec).map(|s| (s.id, s.command));
         assert_eq!(sent(&link), Some(("orca".into(), found[0].command.clone())));
         assert_eq!(sent(&apprun), Some(("chitubox".into(), found[1].command.clone())));
+        // By the name the added program goes by (its file's name), the same install.
+        assert_eq!(sent("AppRun"), Some(("chitubox".into(), found[1].command.clone())));
+        assert_eq!(sent("Slicer"), Some(("orca".into(), found[0].command.clone())));
         assert_eq!(found_install(&found, &custom(&link).unwrap()), Some(0));
         std::fs::remove_dir_all(root).unwrap();
     }

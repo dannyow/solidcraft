@@ -211,6 +211,17 @@ struct DocView {
     own_clipboard_stamp: u64,
     /// Its Drawing workspace: the sheet page (sheet, zoom, camera) and the panels open on it.
     drawing: crate::drawing_workspace::State,
+    /// What its Browser has picked: components, canvases, joints and History folders. Their ids
+    /// mean nothing in another design, so they are parked with it while another design is in.
+    picks: Picks,
+}
+
+#[derive(Default)]
+struct Picks {
+    components: Vec<u64>,
+    canvases: Vec<u64>,
+    joints: Vec<u64>,
+    timeline_groups: Vec<u64>,
 }
 
 impl DocSlot {
@@ -623,6 +634,12 @@ fn take_view(app: &mut SolveApp) -> DocView {
         cut: std::mem::take(&mut app.cut),
         own_clipboard_stamp: app.own_clipboard_stamp,
         drawing: std::mem::take(&mut app.drawing_workspace),
+        picks: Picks {
+            components: std::mem::take(&mut app.tree.picked_components),
+            canvases: std::mem::take(&mut app.tree.picked_canvases),
+            joints: std::mem::take(&mut app.tree.picked_joints),
+            timeline_groups: std::mem::take(&mut app.tree.picked_timeline_groups),
+        },
     }
 }
 
@@ -639,6 +656,10 @@ fn put_view(app: &mut SolveApp, v: DocView) {
     app.cut = v.cut;
     app.own_clipboard_stamp = v.own_clipboard_stamp;
     app.drawing_workspace = v.drawing;
+    app.tree.picked_components = v.picks.components;
+    app.tree.picked_canvases = v.picks.canvases;
+    app.tree.picked_joints = v.picks.joints;
+    app.tree.picked_timeline_groups = v.picks.timeline_groups;
     crate::edit_clipboard::drop_stale(app);
 }
 
@@ -801,9 +822,13 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot, presenting: bool) -> DocSlot {
     app.session.crash_journal = out.session.crash_journal;
     out.session.crash_journal = false;
     put_view(app, slot.view);
-    // Components, canvases and joints picked in the browser are the outgoing design's: Copy and
-    // Delete must not act on them here.
-    app.tree.clear_object_picks();
+    // The outgoing design's Browser picks went with its view, so Copy and Delete never act on
+    // them here. Shown as a tab, a design starts with nothing picked; drawn for its own view
+    // window (`presenting`), it keeps its picks, and so does the design shown in the main window.
+    if !presenting {
+        app.tree.clear_object_picks();
+        app.tree.picked_timeline_groups.clear();
+    }
     // Preferences the session holds go with the user, not the tab (#680).
     app.session.auto_project = out.session.auto_project;
     app.session.project_construction = out.session.project_construction;
@@ -6205,18 +6230,53 @@ mod tests {
         }
     }
 
-    /// Canvases and joints picked in the Browser belong to the design they were picked in: on
-    /// another tab, the Del key must not delete that design's canvas or joint of the same id.
+    /// Canvases, joints and History folders picked in the Browser belong to the design they were
+    /// picked in: on another tab, the Del key must not delete or ungroup that design's canvas,
+    /// joint or folder of the same id.
     #[test]
     fn switching_tabs_drops_the_browser_picks() {
         let mut app = app();
         app.tree.picked_components = vec![7];
         app.tree.picked_canvases = vec![1];
         app.tree.picked_joints = vec![2];
+        app.tree.picked_timeline_groups = vec![3];
         open_tab(&mut app, solidcraft_engine_app::session()).unwrap();
         assert!(app.tree.picked_components.is_empty());
         assert!(app.tree.picked_canvases.is_empty(), "a canvas picked in the other tab");
         assert!(app.tree.picked_joints.is_empty(), "a joint picked in the other tab");
+        assert!(app.tree.picked_timeline_groups.is_empty(), "a History folder picked in the other tab");
+    }
+
+    /// A popped-out view window of another design draws that design by swapping it in and back
+    /// every frame (`view_windows::show` through `select_tab`). The shown design keeps its picks
+    /// across that swap, and the other design's window sees none of them.
+    #[test]
+    fn a_view_window_of_another_design_keeps_the_shown_designs_picks() {
+        let mut app = app();
+        // A design with something in it: an empty one gives its tab to the next design opened.
+        app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let first = app.docs.active_tab();
+        open_tab(&mut app, solidcraft_engine_app::session()).unwrap();
+        let second = app.docs.active_tab();
+        assert_ne!(first, second, "two tabs");
+        assert!(select_tab(&mut app, first));
+        app.tree.picked_components = vec![7];
+        app.tree.picked_canvases = vec![1];
+        app.tree.picked_joints = vec![2];
+        app.tree.picked_timeline_groups = vec![3];
+        assert!(select_tab(&mut app, second), "the other design is drawn for its window");
+        assert!(
+            app.tree.picked_canvases.is_empty()
+                && app.tree.picked_joints.is_empty()
+                && app.tree.picked_components.is_empty()
+                && app.tree.picked_timeline_groups.is_empty(),
+            "the other design's window sees none of the first design's picks"
+        );
+        assert!(select_tab(&mut app, first), "back to the shown design");
+        assert_eq!(app.tree.picked_components, [7]);
+        assert_eq!(app.tree.picked_canvases, [1]);
+        assert_eq!(app.tree.picked_joints, [2]);
+        assert_eq!(app.tree.picked_timeline_groups, [3]);
     }
 
     fn app() -> SolveApp {

@@ -2988,9 +2988,9 @@ fn browser_body_delete_takes_the_selection_as_the_del_key_does() {
     assert_eq!(delete.params.as_ref().unwrap()["all_bodies"], json!(true));
 }
 
-/// Note 272: Change Part Size, opened from a placed part's menu and closed with Esc, left the
-/// part picked with no Browser row showing it. The next Delete of a multi-selection, from a row's
-/// menu or the Del key, took the part's placement with the bodies. Edit Gear did the same.
+/// Change Part Size, opened from a placed part's menu and closed with Esc, left the part picked
+/// with no Browser row showing it. The next Delete of a multi-selection, from a row's menu or the
+/// Del key, took the part's placement with the bodies. Edit Gear did the same.
 #[test]
 fn browser_delete_after_change_part_size_or_edit_gear_leaves_the_part() {
     let (mut h, _) = bodies_and_sketch();
@@ -3024,6 +3024,12 @@ fn browser_delete_after_change_part_size_or_edit_gear_leaves_the_part() {
     h.app.run("select.set", json!({"items": [{"type": "feature", "id": sketch}]})).unwrap();
     let delete = find(&context_menu::items(&h.app, &Target::Sketch { id: sketch }), "Delete");
     assert_eq!(delete.params, Some(json!({"items": [{"type": "feature", "id": sketch}]})), "the sketch alone");
+    assert!(h.app.session.doc.occurrence_of(gear).is_some(), "the gear is placed");
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}, {"type": "body", "name": "Two"}]})).unwrap();
+    assert_eq!(crate::delete::selection_params(&h.app)["occurrences"], json!([]), "the Del key leaves the gear");
+    delete_from_menu(&mut h, &Target::Body { name: "Two".into() });
+    assert_eq!(shown_bodies(&h.app, &["One", "Two"]), Vec::<String>::new(), "{:?}", h.app.status);
+    assert!(h.app.session.doc.occurrence_of(gear).is_some(), "the gear stays");
 }
 
 /// A plain click on a Browser row replaces the selection, and with it the canvases, joints and

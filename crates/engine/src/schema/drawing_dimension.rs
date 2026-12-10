@@ -12,6 +12,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use solidcraft_doc::MAX_PLACEMENT_DEPTH;
+use solidcraft_doc::drawing::dimension::ConeSilhouette;
 use solidcraft_doc::drawing::dimension::{CornerPick, EdgePick, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, TextPlace};
 use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide};
 
@@ -414,6 +415,12 @@ pub enum KindParam {
     Cone {
         /// A face on the cone.
         face: FaceParam,
+        /// `above`, `below`, `left` or `right`: the silhouette on that side of the cone's axis
+        /// along the view's own axes, read as its angle against the axis (half the included
+        /// angle) instead. Omitted: the included angle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        half: Option<ConeSilhouette>,
     },
     /// The distance between a silhouette of one cylinder and a silhouette of another, as the view
     /// shows them; two of one cylinder make its `cylinder` dimension.

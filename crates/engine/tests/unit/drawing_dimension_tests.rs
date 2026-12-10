@@ -947,7 +947,7 @@ fn a_cones_angle_reads_between_its_silhouettes_where_its_faces_are() {
     // 10 below the apex, the cone's radius is 5: an eighth of a turn round from the front.
     let on_cone = [40.0 + 5.0 * FRAC_1_SQRT_2, 20.0 - 5.0 * FRAC_1_SQRT_2, 40.0];
     let face = f.face(on_cone);
-    let kind = || DimensionKind::Cone { face: face.clone() };
+    let kind = || DimensionKind::Cone { face: face.clone(), half: None };
     let angle = 2.0 * 0.5f64.atan();
     // A new dimension of `kind` in `view`, read.
     let added = |f: &mut Fixture, view: u64, kind: DimensionKind| {
@@ -984,16 +984,16 @@ fn a_cones_angle_reads_between_its_silhouettes_where_its_faces_are() {
     let face = ModelFace { body: "Half".into(), origin_feature: half_feature, name: face_names(&half)[index].clone(), path: Vec::new() };
     let not_whole = |r: &Resolved| matches!(&r.status, Status::Unmeasurable(why) if why.contains("isn't a whole cone in this view"));
     let front_view = f.front;
-    let r = added(&mut f, front_view, DimensionKind::Cone { face: face.clone() });
+    let r = added(&mut f, front_view, DimensionKind::Cone { face: face.clone(), half: None });
     assert!(not_whole(&r), "{r:?}");
     // Seen tilted off its axis's plane, its silhouettes aren't opposite: looking along (2, 0, 1), they
     // are 104.5° either way round the axis from +X, both on the kept half, so it reads, foreshortened;
     // along (0, 2, 1), one is at 194.5° on it and the other at -14.5°, cut away.
     let looking = |direction: [f64; 3]| ViewDirection::Looking(Looking { direction, up: [0.0, 0.0, 1.0], origin: [0.0; 3] });
     let both = base_view(&mut f, looking([2.0, 0.0, 1.0]), [100.0, 250.0]);
-    assert_reads(&added(&mut f, both, DimensionKind::Cone { face: face.clone() }), angle, true);
+    assert_reads(&added(&mut f, both, DimensionKind::Cone { face: face.clone(), half: None }), angle, true);
     let one = base_view(&mut f, looking([0.0, 2.0, 1.0]), [300.0, 80.0]);
-    let r = added(&mut f, one, DimensionKind::Cone { face });
+    let r = added(&mut f, one, DimensionKind::Cone { face, half: None });
     assert!(not_whole(&r), "{r:?}");
 }
 

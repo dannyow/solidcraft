@@ -147,14 +147,23 @@ struct Entry {
     user: bool,
 }
 
+impl Entry {
+    /// Where the row's program is: for one the user added, the file they picked (and would
+    /// delete), not the found program it is.
+    fn program(&self) -> &str {
+        if self.user { &self.key } else { self.slicer.program() }
+    }
+}
+
 /// The slicers known to the dialog, and their icons.
 #[derive(Default)]
 pub struct SlicerMenu {
     detected: Vec<Slicer>,
     custom: Vec<(String, Slicer)>,
-    /// The found install each of the user's programs is, by path: its id ([`slicers::same_install`],
-    /// worked out when the list changes, never per frame).
-    twins: HashMap<String, String>,
+    /// The found install each of the user's programs is, as (path, found id) in the order they
+    /// were added ([`slicers::found_install`], worked out when the list changes, never per frame).
+    /// The first path of an install speaks for it.
+    twins: Vec<(String, String)>,
     icons: HashMap<String, Option<egui::TextureHandle>>,
     /// The label an entry is listed under when its name would not tell it apart, by key ([`slicers::tell_apart`]).
     names: HashMap<String, String>,
@@ -174,9 +183,22 @@ impl SlicerMenu {
     fn set_custom(&mut self, paths: &[String]) {
         // A program that has been uninstalled drops out of the list (it stays in the settings). One
         // that is also found is the found slicer (`AppRun` is CHITUBOX), under the user's key.
-        let found = |s: &Slicer| self.detected.iter().find(|d| slicers::same_install(&d.command, &s.command));
-        self.custom = paths.iter().filter_map(|p| slicers::custom(p).map(|s| (p.clone(), found(&s).cloned().unwrap_or(s)))).collect();
-        self.twins = self.custom.iter().filter(|(_, s)| s.id != "custom").map(|(p, s)| (p.clone(), s.id.clone())).collect();
+        // Two paths of one found install (a program and a link to it) are one row: the one added
+        // first speaks for it.
+        self.custom.clear();
+        self.twins.clear();
+        for p in paths {
+            let Some(s) = slicers::custom(p) else { continue };
+            match slicers::found_install(&self.detected, &s).and_then(|i| self.detected.get(i)) {
+                Some(found) => {
+                    if !self.twins.iter().any(|(_, id)| *id == found.id) {
+                        self.custom.push((p.clone(), found.clone()));
+                    }
+                    self.twins.push((p.clone(), found.id.clone()));
+                }
+                None => self.custom.push((p.clone(), s)),
+            }
+        }
         self.names.clear();
         // Beside another install of the same slicer, an entry with the plain slicer name (one the user
         // added that is not found, and a found one detection gave no label) gets its version or its
@@ -202,12 +224,14 @@ impl SlicerMenu {
         self.names = entries.into_iter().zip(list).filter(|(e, s)| e.slicer.name != s.name).map(|(e, s)| (e.key, s.name)).collect();
     }
 
-    /// Take the user's programs to be `paths` after `removed` was deleted from them, and say which
-    /// entry to choose in its place: the same program where it is also found, else the first. The
-    /// found install was sent to under the user's key while it was added: the format last sent
-    /// there (`formats`, by list key) stays with it.
-    fn remove_custom(&mut self, paths: &[String], removed: &str, formats: &mut BTreeMap<String, String>) -> Option<String> {
-        let twin = self.twins.get(removed).cloned();
+    /// Delete the user's program `removed` from `paths`, and say which entry to choose in its place:
+    /// the same program where it is also found, else the first. A found install's row goes with
+    /// every path the user added for it, and the format last sent under the row's key (`formats`,
+    /// by list key) stays with the found install, which was sent to under that key.
+    fn remove_custom(&mut self, paths: &mut Vec<String>, removed: &str, formats: &mut BTreeMap<String, String>) -> Option<String> {
+        let twin = self.twins.iter().find(|(p, _)| p == removed).map(|(_, id)| id.clone());
+        let gone: Vec<&String> = self.twins.iter().filter(|(_, id)| Some(id) == twin.as_ref()).map(|(p, _)| p).collect();
+        paths.retain(|p| p != removed && !gone.contains(&p));
         if let Some(id) = &twin
             && let Some(format) = formats.get(removed).cloned()
         {
@@ -224,6 +248,12 @@ impl SlicerMenu {
         let entries = self.entries();
         if let Some(e) = entries.iter().find(|e| e.key == key) {
             return Some(e.key.clone());
+        }
+        // A second path the user added for a found install: the path that speaks for it.
+        if let Some((_, id)) = self.twins.iter().find(|(p, _)| p == key)
+            && let Some((path, _)) = self.twins.iter().find(|(_, i)| i == id)
+        {
+            return Some(path.clone());
         }
         // A found one that is listed as the user's own, because they added the same program.
         if let Some(found) = self.detected.iter().find(|s| s.id == key)
@@ -255,7 +285,7 @@ impl SlicerMenu {
         };
         let user = self.custom.iter().map(|(path, s)| entry(path, s, true));
         // A program the user added that is also found is listed once, as theirs (it can be deleted).
-        let added = |s: &Slicer| self.twins.values().any(|id| *id == s.id);
+        let added = |s: &Slicer| self.twins.iter().any(|(_, id)| *id == s.id);
         let found = self.detected.iter().filter(|s| !added(s)).map(|s| entry(&s.id, s, false));
         user.chain(found).collect()
     }
@@ -738,7 +768,7 @@ fn slicer_combo(app: &mut SolveApp, host: &mut impl ToolBody, k: &mut SaveMesh, 
     for entry in &entries {
         let image_key = format!("slicer:{}", entry.key);
         // The whole name and where the program is: a name in the list can be cut short.
-        let name_and_path = format!("{}\n{}", entry.label, entry.slicer.program());
+        let name_and_path = format!("{}\n{}", entry.label, entry.program());
         let tip = if entry.user { tr!("ui.slicer_delete_tip", program = &name_and_path) } else { name_and_path };
         items.push(CatalogItem {
             key: entry.key.clone(),
@@ -799,8 +829,7 @@ fn slicer_combo(app: &mut SolveApp, host: &mut impl ToolBody, k: &mut SaveMesh, 
         preselect(app, k);
     }
     if let Some(key) = delete {
-        app.preferences.custom_slicers.retain(|p| *p != key);
-        let next = app.slicer_menu.remove_custom(&app.preferences.custom_slicers, &key, &mut app.preferences.send_formats);
+        let next = app.slicer_menu.remove_custom(&mut app.preferences.custom_slicers, &key, &mut app.preferences.send_formats);
         if k.slicer == key {
             k.slicer = next.unwrap_or_default();
             preselect(app, k);
@@ -1817,7 +1846,7 @@ mod tests {
         let mut menu = SlicerMenu { detected: vec![found("prusa", "PrusaSlicer", &prusa)], ..Default::default() };
         menu.set_custom(std::slice::from_ref(&prusa));
         let mut formats: BTreeMap<String, String> = [("prusa".to_string(), "3mf".to_string()), (prusa.clone(), "step".to_string())].into();
-        let next = menu.remove_custom(&[], &prusa, &mut formats).unwrap();
+        let next = menu.remove_custom(&mut vec![prusa.clone()], &prusa, &mut formats).unwrap();
         assert_eq!(next, "prusa");
         let mut k = sending(&next);
         preselect_format(&mut k, &menu.entries(), &formats);
@@ -1850,6 +1879,36 @@ mod tests {
         preselect_format(&mut k, &entries, &BTreeMap::new());
         assert_eq!(k.send_format, "stl");
         assert_eq!(menu.key_for("prusa").as_deref(), Some(link.as_str()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Two paths the user added for one found install (a program and a link to it) are one row,
+    /// under the one added first, whose tooltip names that file; deleting the row deletes both, and
+    /// the found install keeps the row's last format.
+    #[cfg(unix)]
+    #[test]
+    fn two_added_paths_of_one_found_install_are_one_row_under_the_first() {
+        let root = std::env::temp_dir().join(format!("solidcraft-slicer-menu-two-paths-{}", std::process::id()));
+        let (program, found) = twin_parts(&root);
+        let prusa = program("opt/prusa/prusa-slicer");
+        let link = root.join("bin/prusa-slicer");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&prusa, &link).unwrap();
+        let link = link.to_str().unwrap().to_string();
+        let mut menu = SlicerMenu { detected: vec![found("prusa", "PrusaSlicer", &prusa)], ..Default::default() };
+        for paths in [vec![link.clone(), prusa.clone()], vec![prusa.clone(), link.clone()]] {
+            menu.set_custom(&paths);
+            let entries = menu.entries();
+            let rows: Vec<(&str, &str, bool)> = entries.iter().map(|e| (e.key.as_str(), e.program(), e.user)).collect();
+            assert_eq!(rows, [(paths[0].as_str(), paths[0].as_str(), true)]);
+            assert_eq!(menu.key_for(&paths[1]).as_deref(), Some(paths[0].as_str()));
+            assert_eq!(menu.key_for("prusa").as_deref(), Some(paths[0].as_str()));
+        }
+        let mut paths = vec![prusa.clone(), link.clone()];
+        let mut formats: BTreeMap<String, String> = [(prusa.clone(), "step".to_string()), (link.clone(), "stl".to_string())].into();
+        assert_eq!(menu.remove_custom(&mut paths, &prusa, &mut formats).as_deref(), Some("prusa"));
+        assert!(paths.is_empty(), "{paths:?}");
+        assert_eq!(formats.get("prusa").map(String::as_str), Some("step"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1932,11 +1991,11 @@ mod tests {
         // Deleting the user's entry chooses the same program, listed as found again, not the first row.
         let mut deleted = SlicerMenu { detected: menu.detected.clone(), ..Default::default() };
         deleted.set_custom(std::slice::from_ref(&added));
-        assert_eq!(deleted.remove_custom(&[], &added, &mut BTreeMap::new()).as_deref(), Some("prusa#b"));
+        assert_eq!(deleted.remove_custom(&mut vec![added.clone()], &added, &mut BTreeMap::new()).as_deref(), Some("prusa#b"));
         // A program that is not found: the first row.
         let mut alone = SlicerMenu { detected: vec![found("prusa#a", &other)], ..Default::default() };
         alone.set_custom(std::slice::from_ref(&added));
-        assert_eq!(alone.remove_custom(&[], &added, &mut BTreeMap::new()).as_deref(), Some("prusa#a"));
+        assert_eq!(alone.remove_custom(&mut vec![added.clone()], &added, &mut BTreeMap::new()).as_deref(), Some("prusa#a"));
         // Deleted again, with the other install gone: the found one is back under its plain name.
         menu.detected.remove(0);
         menu.set_custom(&[]);

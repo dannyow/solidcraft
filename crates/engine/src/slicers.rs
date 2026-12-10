@@ -976,11 +976,13 @@ pub fn detect_for(kind: TargetKind) -> Vec<Slicer> {
     detect().into_iter().filter(|s| s.target().kind == kind).collect()
 }
 
-/// Whether two commands start the same install, as detection decides it (an application bundle and
-/// a link to it are one, and so are a program and a desktop entry that starts it with arguments).
-pub fn same_install(a: &[String], b: &[String]) -> bool {
+/// Which of the `detected` slicers a program the user added is, by detection's own rule (an
+/// application bundle and a link to it are one install, and so are a program and a desktop entry
+/// that starts it with arguments). The Send to Slicer list and a send both decide it here.
+pub fn found_install(detected: &[Slicer], added: &Slicer) -> Option<usize> {
     let env = Env::current();
-    install_key(&env, a) == install_key(&env, b)
+    let key = install_key(&env, &added.command);
+    detected.iter().position(|d| install_key(&env, &d.command) == key)
 }
 
 /// Whether `spec` names the program that `command` starts: the same text, or the same file.
@@ -1006,6 +1008,11 @@ fn resolve_in(detected: Vec<Slicer>, chosen: &[String], spec: &str) -> Option<Sl
     if !wanted.is_empty()
         && let Some(i) = detected.iter().position(|d| normalize(&d.id) == wanted || named(d)).or_else(|| detected.iter().position(plain))
     {
+        return detected.into_iter().nth(i);
+    }
+    // A program the user added that is a found install: that found slicer, with its own command,
+    // arguments and formats, as the list shows it ([`found_install`]).
+    if let Some(i) = chosen.iter().find(|p| p.as_str() == spec).and_then(|p| custom(p)).and_then(|added| found_install(&detected, &added)) {
         return detected.into_iter().nth(i);
     }
     // The path of a detected slicer's program, as `file.slicers` lists it (an AppImage, a program
@@ -2051,7 +2058,7 @@ mod tests {
         std::fs::create_dir_all(apps.join("Vendor")).unwrap();
         symlink(&app, apps.join("Vendor/PrusaSlicer.app")).unwrap();
         assert_eq!(found(&apps), one("PrusaSlicer", &app));
-        // A link at the top to a bundle one folder down: one install, under the path that sorts first.
+        // A link at the top to a bundle one folder down: one install, under the bundle's own path.
         let apps = root.join("up/Applications");
         let nested = apps.join("Original Prusa Drivers/PrusaSlicer.app");
         bundle(&nested, "PrusaSlicer PrusaSlicer-2.9.7", "PrusaSlicer-2.9.7");
@@ -2132,13 +2139,45 @@ mod tests {
         assert_eq!(listed, [("PrusaSlicer (Applications)", top.to_str().unwrap()), ("PrusaSlicer (Vendor)", nested.to_str().unwrap())]);
         assert_ne!(found[0].id, found[1].id);
         // The link added by hand is the install listed for the top bundle, and not the other.
-        let open = |p: &Path| vec!["open".to_string(), "-a".into(), p.to_str().unwrap().into()];
-        assert!(same_install(&open(&apps_link), &open(&top)) && !same_install(&open(&apps_link), &open(&nested)));
+        let added = custom(apps_link.to_str().unwrap()).unwrap();
+        let at = found_install(&found, &added).map(|i| found[i].command[2].as_str());
+        assert_eq!(at, Some(top.to_str().unwrap()));
         for s in &found {
             for spec in [&s.id, &s.name] {
                 assert_eq!(resolve_in(found.clone(), &[], spec).map(|r| r.command[2].clone()).as_deref(), Some(s.command[2].as_str()), "{spec}");
             }
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A program the user added that is a found install is sent as that install, as the Send to
+    /// Slicer list shows it: a link to a found bundle gets the bundle's slicer and formats, and a
+    /// desktop entry's arguments stay.
+    #[cfg(unix)]
+    #[test]
+    fn an_added_program_that_is_a_found_install_is_sent_as_that_install() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("added-found");
+        let orca = root.join("Applications/OrcaSlicer.app");
+        std::fs::create_dir_all(&orca).unwrap();
+        let link = root.join("links/Slicer.app");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&orca, &link).unwrap();
+        let apprun = root.join("opt/chitubox/AppRun");
+        std::fs::create_dir_all(apprun.parent().unwrap()).unwrap();
+        std::fs::write(&apprun, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&apprun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (link, apprun) = (link.to_str().unwrap().to_string(), apprun.to_str().unwrap().to_string());
+        let entry = |id: &str, name: &str, command: Vec<String>| Slicer { id: id.into(), name: name.into(), command, icon: None, prusa_major: None };
+        let found = vec![
+            entry("orca", "OrcaSlicer", vec!["open".into(), "-a".into(), orca.to_str().unwrap().into()]),
+            entry("chitubox", "CHITUBOX", vec![apprun.clone(), "--no-sandbox".into()]),
+        ];
+        let chosen = [link.clone(), apprun.clone()];
+        let sent = |spec: &str| resolve_in(found.clone(), &chosen, spec).map(|s| (s.id, s.command));
+        assert_eq!(sent(&link), Some(("orca".into(), found[0].command.clone())));
+        assert_eq!(sent(&apprun), Some(("chitubox".into(), found[1].command.clone())));
+        assert_eq!(found_install(&found, &custom(&link).unwrap()), Some(0));
         std::fs::remove_dir_all(root).unwrap();
     }
 

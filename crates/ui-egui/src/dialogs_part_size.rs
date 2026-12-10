@@ -215,9 +215,10 @@ const PART_STARTS: [&str; 2] = ["parts.resize", "gear.edit"];
 
 /// Settle the part a start of Change Part Size or Edit Gear opens on, before the start can wait
 /// for a feature editor, a sketch's rebuild or the Capture Position question. A start that
-/// resumes after such a wait keeps the part it settled; any other start, from the ribbon, a key
+/// resumes after such a wait keeps the part it settled. Any other start, from the ribbon, a key
 /// or the command search, takes the part the selection or the Browser stands for now, and
-/// replaces a start of the same command still waiting.
+/// replaces a start of the same command still waiting. A start that finds no part asks for one
+/// and replaces nothing: a start still waiting keeps its part and opens on it.
 pub(crate) fn begin_start(app: &mut SolveApp, id: &str) {
     let Some(command) = PART_STARTS.into_iter().find(|c| *c == id) else { return };
     let resuming = app.tree.start_part.is_some_and(|(c, _)| c == command) && !waiting(app, command);
@@ -225,7 +226,11 @@ pub(crate) fn begin_start(app: &mut SolveApp, id: &str) {
         return;
     }
     let part = if command == "gear.edit" { crate::dialogs_gear::selected(app) } else { selected_component(app) };
-    app.tree.start_part = part.map(|component| (command, component));
+    if let Some(component) = part {
+        app.tree.start_part = Some((command, component));
+    } else if !app.tree.start_part.is_some_and(|(c, _)| waiting(app, c)) {
+        app.tree.start_part = None;
+    }
 }
 
 /// A start of `command` waits for a feature editor's preparation, a sketch's rebuild or the
@@ -686,6 +691,24 @@ pub(crate) mod tests {
         assert_eq!(h.app.tree.start_part, Some(("parts.resize", other)), "the new start replaces it");
         frames_until_the_form_opens(&mut h);
         assert_eq!(editor(&h.app).component, other, "{:?}", h.app.status);
+    }
+
+    /// Started from the ribbon with nothing selected while a menu's start waits, Change Part Size
+    /// asks for a part and leaves the waiting start alone: that form still opens on its part.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn part_size_started_with_no_part_while_a_menu_start_waits_leaves_it_its_part() {
+        let (mut h, sketch, boxed, nut) = sketch_with_later_box_and_nut();
+        h.app.edit_sketch(sketch);
+        h.app.edit_feature(boxed);
+        open(&mut h.app, nut);
+        assert_eq!(h.app.tree.start_part, Some(("parts.resize", nut)), "the menu's start waits");
+        h.app.session.clear_selection();
+        h.app.tree.picked_components.clear();
+        h.app.start("parts.resize");
+        assert_eq!(h.app.tree.start_part, Some(("parts.resize", nut)), "the waiting start keeps its part");
+        frames_until_the_form_opens(&mut h);
+        assert_eq!(editor(&h.app).component, nut, "{:?}", h.app.status);
     }
 
     /// Chosen from a part's menu after a component was moved without Capture Position, Change

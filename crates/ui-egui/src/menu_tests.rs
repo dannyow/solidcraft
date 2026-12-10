@@ -3174,6 +3174,17 @@ fn browser_plain_row_click_drops_a_picked_canvas() {
     h.step(&json!({"click": {"handle": canvas_row.clone()}})).unwrap();
     h.frames(2);
     canvas_alone(&h, "canvas row", &mut kept);
+    // The canvas already picked with the others: the click still picks it alone. A click on
+    // another row first, so this is not the second click of a double-click.
+    h.step(&json!({"click": {"handle": "row:One"}})).unwrap();
+    h.frames(2);
+    pick(&mut h);
+    h.app.tree.picked_components = vec![0];
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}]})).unwrap();
+    h.step(&json!({"click": {"handle": canvas_row.clone()}})).unwrap();
+    h.frames(2);
+    canvas_alone(&h, "plain click on a picked canvas row", &mut kept);
+    assert!(h.app.tree.canvas_panel.is_none() && h.app.menu.rename.is_none(), "taken as one click, not a double-click or a rename");
     pick(&mut h);
     h.app.tree.picked_canvases.clear();
     h.app.tree.picked_components = vec![0];

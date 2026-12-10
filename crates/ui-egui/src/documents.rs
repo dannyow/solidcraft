@@ -834,15 +834,18 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot, presenting: bool) -> DocSlot {
     out.session.crash_journal = false;
     put_view(app, slot.view);
     // The outgoing design's Browser picks went with its view, so Copy and Delete never act on
-    // them here. A tab switch drops the picks of both designs: shown as a tab, a design starts
-    // with nothing picked, and the design left behind takes none to its own view window, where
-    // Del would act on them unseen. Drawn for its view window (`presenting`), a design keeps the
-    // picks made there, and the design shown in the main window keeps its own. A part a start
-    // waits to open on stays with its design, so that start still opens.
+    // them here. A switch through the tabs (not `presenting`) drops the picks of both designs:
+    // the incoming one starts with nothing picked, and the outgoing one keeps none for its own
+    // view windows, where Del would act on them unseen. Its `start_part` stays only while its
+    // start waits for a sketch's rebuild, a wait that goes with the design and resumes when it
+    // is shown again; a feature editor's wait ends with the switch, so its part goes too. A
+    // `presenting` swap, one that draws a design for its view window or makes a view moved back
+    // to the main window the shown one, drops nothing: each design keeps its own picks.
     if !presenting {
         app.tree.clear_object_picks();
         app.tree.picked_view = None;
-        out.view.picks = Picks { start_part: out.view.picks.start_part, ..Picks::default() };
+        let start_part = out.view.picks.start_part.filter(|(command, _)| out.jobs.starts_after_roll(command));
+        out.view.picks = Picks { start_part, ..Picks::default() };
     }
     // Preferences the session holds go with the user, not the tab (#680).
     app.session.auto_project = out.session.auto_project;
@@ -6306,7 +6309,8 @@ mod tests {
     }
 
     /// A design left by a tab switch keeps none of its picks for its own view window, where Del
-    /// would act on them unseen; a part a start waits to open on stays with it.
+    /// would act on them unseen. A part a start waits to open on stays with it only while that
+    /// start waits for a sketch's rebuild, the wait that goes with the design.
     #[test]
     fn a_design_left_by_a_tab_switch_takes_no_picks_to_its_view_window() {
         let mut app = app();
@@ -6325,7 +6329,15 @@ mod tests {
         assert!(app.tree.picked_components.is_empty(), "Del there would delete the placement");
         assert!(app.tree.picked_canvases.is_empty() && app.tree.picked_joints.is_empty() && app.tree.picked_timeline_groups.is_empty());
         assert!(app.tree.picked_links.is_empty() && app.tree.picked_view.is_none());
-        assert_eq!(app.tree.start_part, Some(("parts.resize", 7)), "a waiting start keeps its part");
+        assert_eq!(app.tree.start_part, None, "no start waits with the design: a later one there reads its own selection");
+        // A start waiting for the sketch's rebuild goes with the design, and so does its part.
+        app.tree.start_part = Some(("parts.resize", 7));
+        app.start_after_roll = Some(("parts.resize".into(), None));
+        let second = app.docs.slots.iter().flatten().map(|slot| slot.tab).find(|tab| *tab != first).unwrap();
+        let at = app.docs.slots.iter().position(|slot| slot.as_ref().is_some_and(|slot| slot.tab == second)).unwrap();
+        switch(&mut app, at);
+        assert!(select_tab(&mut app, first), "drawn for its view window again");
+        assert_eq!(app.tree.start_part, Some(("parts.resize", 7)), "the rebuild's start keeps its part");
     }
 
     fn app() -> SolveApp {

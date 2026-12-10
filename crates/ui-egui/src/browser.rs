@@ -3470,7 +3470,9 @@ fn canvas_rows(app: &mut SolveApp, rows: &mut Rows<'_>, depth: usize, acts: &mut
                     app.tree.clear_object_picks();
                     let _ = app.run("select.clear", json!({}));
                 }
-                if selected {
+                // Read after the clear, as the component row does: a plain click picks the
+                // canvas alone even when it was picked with others.
+                if app.tree.picked_canvases.contains(&id) {
                     app.tree.picked_canvases.retain(|c| *c != id);
                 } else {
                     app.tree.picked_canvases.push(id);

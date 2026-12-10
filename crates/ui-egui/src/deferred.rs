@@ -181,6 +181,12 @@ pub struct DocJobs {
 }
 
 impl DocJobs {
+    /// Whether a start of `command` waits here for its sketch's rebuild: that wait travels with
+    /// the design and resumes once it is shown again.
+    pub(crate) fn starts_after_roll(&self, command: &str) -> bool {
+        self.start_after_roll.as_ref().is_some_and(|(id, _)| id == command)
+    }
+
     /// Whether this tab has no queued or in-flight background work.
     pub(crate) fn is_idle(&self) -> bool {
         self.deferred.is_none()

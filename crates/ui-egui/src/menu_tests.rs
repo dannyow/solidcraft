@@ -3032,10 +3032,12 @@ fn browser_delete_after_change_part_size_or_edit_gear_leaves_the_part() {
     assert!(h.app.session.doc.occurrence_of(gear).is_some(), "the gear stays");
 }
 
-/// A plain click on a Browser row replaces the selection, and with it the canvases, joints and
-/// components picked before it: a feature or body row, a Shift range, a construction plane row
-/// and the design's own row, and Esc with nothing to cancel. A canvas left picked was deleted by
-/// the next Del with the clicked item.
+/// A plain click on a Browser row replaces the selection, and with it the canvases, joints,
+/// components, History folders and motion links picked before it: a feature or body row, a Shift
+/// range, a construction plane row, the design's own row, a right-click outside the selection,
+/// and Esc with nothing to cancel, in an open sketch too. A canvas left picked was deleted by the
+/// next Del with the clicked item, and a History folder left picked was ungrouped instead. Ctrl
+/// on a construction row keeps the picks.
 #[test]
 fn browser_plain_row_click_drops_a_picked_canvas() {
     let (mut h, sketch) = bodies_and_sketch();
@@ -3053,12 +3055,16 @@ fn browser_plain_row_click_drops_a_picked_canvas() {
     let pick = |h: &mut crate::scenario::Harness| {
         h.app.tree.picked_canvases = vec![canvas];
         h.app.tree.picked_joints = vec![999];
+        h.app.tree.picked_timeline_groups = vec![998];
+        h.app.tree.picked_links = vec![0];
     };
     // Every case is checked before the test fails, so a failure names each case that kept a pick.
     let mut kept = Vec::new();
-    let mut dropped = |h: &crate::scenario::Harness, case: &'static str| {
+    let dropped = |h: &crate::scenario::Harness, case: &'static str, kept: &mut Vec<&'static str>| {
         if !h.app.tree.picked_canvases.is_empty()
             || !h.app.tree.picked_joints.is_empty()
+            || !h.app.tree.picked_timeline_groups.is_empty()
+            || !h.app.tree.picked_links.is_empty()
             || crate::delete::selection_params(&h.app)["canvases"] != json!([])
         {
             kept.push(case);
@@ -3068,13 +3074,18 @@ fn browser_plain_row_click_drops_a_picked_canvas() {
     h.step(&json!({"click": {"handle": format!("row:browser-feature:c0:{}", boxes[0])}})).unwrap();
     h.frames(2);
     assert_eq!(h.app.session.selection, [solidcraft_engine::Sel::Feature { id: boxes[0] }]);
-    dropped(&h, "feature row");
+    dropped(&h, "feature row", &mut kept);
+    pick(&mut h);
+    h.step(&json!({"click": {"handle": "row:One"}})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.selection, [solidcraft_engine::Sel::Body { name: "One".into() }]);
+    dropped(&h, "body row", &mut kept);
     // A Shift range from that row (Shift without Ctrl replaces the selection).
     pick(&mut h);
     h.step(&json!({"click": {"handle": format!("row:browser-feature:c0:{}", boxes[1])}, "shift": true})).unwrap();
     h.frames(2);
     assert!(h.app.session.selection.len() >= 2, "a range: {:?}", h.app.session.selection);
-    dropped(&h, "Shift range");
+    dropped(&h, "Shift range", &mut kept);
     // The plane's row in the Construction folder (the Features folder closed, so only one row
     // has its name).
     h.app.tree.expanded.remove("c0/features");
@@ -3089,18 +3100,46 @@ fn browser_plain_row_click_drops_a_picked_canvas() {
         "{:?}",
         h.app.session.selection
     );
-    dropped(&h, "construction plane row");
+    dropped(&h, "construction plane row", &mut kept);
+    pick(&mut h);
+    h.step(&json!({"click": {"handle": "row:WorkPlane"}, "ctrl": true})).unwrap();
+    h.frames(2);
+    if h.app.tree.picked_canvases != [canvas] {
+        kept.push("Ctrl on a construction row dropped the picks");
+    }
     pick(&mut h);
     h.step(&json!({"click": {"handle": "row:Untitled"}})).unwrap();
     h.frames(2);
     assert_eq!(h.app.tree.picked_components, [0], "the design row is picked");
-    dropped(&h, "design row");
+    dropped(&h, "design row", &mut kept);
+    pick(&mut h);
+    h.step(&json!({"click": {"handle": "row:Two"}, "button": "right"})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.selection, [solidcraft_engine::Sel::Body { name: "Two".into() }]);
+    if !h.app.tree.picked_components.is_empty() {
+        kept.push("right-click outside the selection kept the design row");
+    }
+    dropped(&h, "right-click outside the selection", &mut kept);
+    context_menu::close(&mut h.app);
+    h.frames(2);
+    pick(&mut h);
+    h.app.tree.picked_components = vec![0];
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert!(h.app.tree.picked_components.is_empty(), "Esc lets go of the design row too");
+    dropped(&h, "Esc", &mut kept);
+    h.app.edit_sketch(sketch);
+    h.app.run("select.clear", json!({})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.active_sketch, Some(sketch), "the sketch is open");
+    // Not a quick second press, which finishes the sketch.
+    h.app.last_escape = None;
     pick(&mut h);
     h.step(&json!({"key": "Escape"})).unwrap();
     h.frames(2);
-    dropped(&h, "Esc");
-    assert!(kept.is_empty(), "these kept a pick: {kept:?}");
-    assert!(h.app.tree.picked_components.is_empty(), "Esc lets go of the design row too");
+    assert_eq!(h.app.session.active_sketch, Some(sketch), "one Esc keeps the sketch open");
+    dropped(&h, "Esc in an open sketch", &mut kept);
+    assert!(kept.is_empty(), "these went wrong: {kept:?}");
 }
 
 /// #29449: Remove on a selected Browser body removes every selected body that is not locked, in

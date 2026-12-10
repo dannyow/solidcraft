@@ -376,7 +376,7 @@ fn construction_rows_include_points_and_axes() {
     }
     let rows = super::entries(&h.app, 0, "construction");
     for row in &rows {
-        super::pick_from_browser(&mut h.app, row.sel.clone().unwrap());
+        super::pick_from_browser(&mut h.app, row.sel.clone().unwrap(), true);
         assert!(super::entries(&h.app, 0, "construction").iter().find(|r| r.label == row.label).unwrap().selected);
         let items = crate::context_menu::items(&h.app, row.target.as_ref().unwrap());
         for id in ["ui.rename", "ui.delete", "ui.editFeature", "ui.originPart"] {

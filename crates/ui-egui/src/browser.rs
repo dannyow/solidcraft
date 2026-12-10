@@ -410,7 +410,7 @@ pub struct TreeState {
     /// The last folder label clicked, for V; independent of the geometry selection.
     picked_folder: Option<FolderPick>,
     /// The saved view whose row was clicked last, for F2; it lasts as a folder pick does.
-    picked_view: Option<String>,
+    pub(crate) picked_view: Option<String>,
     /// Canvases picked in the tree.
     pub picked_canvases: Vec<u64>,
     /// Joints picked in the tree (a hidden one shows highlighted while it is picked).
@@ -562,12 +562,15 @@ impl TreeState {
         self.picked_view = None;
     }
 
-    /// Drop the components, canvases and joints picked in the Browser, as a plain click on a row
-    /// does: the click replaces the selection, and Delete takes every pick still held.
+    /// Drop the components, canvases, joints, History folders and motion links picked in the
+    /// Browser, as a plain click on a row does: the click replaces the selection, and Delete
+    /// takes every pick still held (Del ungroups a picked History folder).
     pub(crate) fn clear_object_picks(&mut self) {
         self.picked_components.clear();
         self.picked_canvases.clear();
         self.picked_joints.clear();
+        self.picked_timeline_groups.clear();
+        self.picked_links.clear();
     }
 
     /// Open a row. A placement's row is noted open in `expanded` as well, because it starts
@@ -2713,7 +2716,9 @@ fn occurrence_rows_inner(
         acts.hover(bodies.iter());
     }
     if let Some(p) = r.secondary {
+        // A right-click outside the selection selects the placement, as a plain click does.
         if !selected {
+            app.tree.clear_object_picks();
             let _ = app.run("select.set", json!({"items": [Sel::Occurrence { path: path.to_vec() }]}));
         }
         acts.menu = Some((p, Target::Occurrence { path: path.to_vec() }));
@@ -3007,7 +3012,7 @@ fn origin_rows_at(app: &mut SolveApp, rows: &mut Rows<'_>, depth: usize, acts: &
         if r.clicked {
             if app.dialog.is_some() {
                 if let Some(x) = sel {
-                    pick_from_browser(app, x);
+                    pick_from_browser(app, x, false);
                 }
             } else {
                 click_select(app, r.how.as_ref(), sel);
@@ -3638,7 +3643,8 @@ pub(crate) fn pick_sketch_into_dialog(app: &mut SolveApp, id: u64) -> bool {
 
 /// Browser picks go only into compatible active dialog inputs. Outside a dialog, planes and
 /// axes become the selection; body rows use the ordinary Ctrl/Shift-aware selection path.
-fn pick_from_browser(app: &mut SolveApp, x: Sel) {
+/// `plain`: clicked with no Ctrl, Command or Shift, so the click replaces what was picked.
+fn pick_from_browser(app: &mut SolveApp, x: Sel, plain: bool) {
     // The chat's picker takes a body into Bodies whichever list is active (#11318).
     if let (Sel::Body { .. }, Some(d)) = (&x, app.dialog.as_mut()) {
         d.activate_input_taking(crate::selection::BODIES);
@@ -3678,8 +3684,11 @@ fn pick_from_browser(app: &mut SolveApp, x: Sel) {
         app.dialog = Some(d);
         return;
     }
-    // A construction row replaces the selection, as any plain row click does.
-    app.tree.clear_object_picks();
+    // A plain click on a construction row replaces the selection and the Browser's picks, as on
+    // any other row; with Ctrl or Shift the picks stay.
+    if plain {
+        app.tree.clear_object_picks();
+    }
     let _ = app.run("select.set", json!({ "items": [x] }));
 }
 
@@ -4470,7 +4479,8 @@ fn entry_row(
         // asking for the rows between this one and the anchor.
         if folder == "construction" || (folder == "bodies" && !shift && app.dialog.is_some()) {
             if let Some(s) = e.sel.clone() {
-                pick_from_browser(app, s);
+                let plain = !rows.ui().input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
+                pick_from_browser(app, s, plain);
             }
         } else if folder == "sketches"
             && !rows.ui().input(|i| i.modifiers.any())
@@ -4527,7 +4537,9 @@ fn entry_row(
     if let Some(p) = r.secondary
         && let Some(t) = e.target.clone()
     {
+        // A right-click outside the selection selects the row, as a plain click does.
         if !selected && let Some(s) = &e.sel {
+            app.tree.clear_object_picks();
             let _ = app.run("select.set", json!({ "items": [s] }));
         }
         acts.menu = Some((p, t));

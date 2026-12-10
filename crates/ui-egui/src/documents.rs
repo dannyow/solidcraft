@@ -211,8 +211,10 @@ struct DocView {
     own_clipboard_stamp: u64,
     /// Its Drawing workspace: the sheet page (sheet, zoom, camera) and the panels open on it.
     drawing: crate::drawing_workspace::State,
-    /// What its Browser has picked: components, canvases, joints and History folders. Their ids
-    /// mean nothing in another design, so they are parked with it while another design is in.
+    /// What its Browser has picked: components, canvases, joints, History folders, motion links
+    /// and the saved view for F2, and the part a form started from a menu waits to open on. Their
+    /// ids and names mean nothing in another design, so they are parked with it while another
+    /// design is in.
     picks: Picks,
 }
 
@@ -222,6 +224,8 @@ struct Picks {
     canvases: Vec<u64>,
     joints: Vec<u64>,
     timeline_groups: Vec<u64>,
+    links: Vec<usize>,
+    view: Option<String>,
     start_part: Option<(&'static str, u64)>,
 }
 
@@ -640,6 +644,8 @@ fn take_view(app: &mut SolveApp) -> DocView {
             canvases: std::mem::take(&mut app.tree.picked_canvases),
             joints: std::mem::take(&mut app.tree.picked_joints),
             timeline_groups: std::mem::take(&mut app.tree.picked_timeline_groups),
+            links: std::mem::take(&mut app.tree.picked_links),
+            view: app.tree.picked_view.take(),
             start_part: app.tree.start_part.take(),
         },
     }
@@ -662,6 +668,8 @@ fn put_view(app: &mut SolveApp, v: DocView) {
     app.tree.picked_canvases = v.picks.canvases;
     app.tree.picked_joints = v.picks.joints;
     app.tree.picked_timeline_groups = v.picks.timeline_groups;
+    app.tree.picked_links = v.picks.links;
+    app.tree.picked_view = v.picks.view;
     app.tree.start_part = v.picks.start_part;
     crate::edit_clipboard::drop_stale(app);
 }
@@ -831,7 +839,7 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot, presenting: bool) -> DocSlot {
     // A part a menu's form waits to open on stays with its design, so that start still opens.
     if !presenting {
         app.tree.clear_object_picks();
-        app.tree.picked_timeline_groups.clear();
+        app.tree.picked_view = None;
     }
     // Preferences the session holds go with the user, not the tab (#680).
     app.session.auto_project = out.session.auto_project;
@@ -6244,7 +6252,11 @@ mod tests {
         app.tree.picked_canvases = vec![1];
         app.tree.picked_joints = vec![2];
         app.tree.picked_timeline_groups = vec![3];
+        app.tree.picked_links = vec![4];
+        app.tree.picked_view = Some("View 1".into());
         open_tab(&mut app, solidcraft_engine_app::session()).unwrap();
+        assert!(app.tree.picked_links.is_empty(), "a motion link picked in the other tab");
+        assert_eq!(app.tree.picked_view, None, "F2 must not rename this design's view of that name");
         assert!(app.tree.picked_components.is_empty());
         assert!(app.tree.picked_canvases.is_empty(), "a canvas picked in the other tab");
         assert!(app.tree.picked_joints.is_empty(), "a joint picked in the other tab");
@@ -6268,7 +6280,11 @@ mod tests {
         app.tree.picked_canvases = vec![1];
         app.tree.picked_joints = vec![2];
         app.tree.picked_timeline_groups = vec![3];
+        app.tree.picked_links = vec![4];
+        app.tree.picked_view = Some("View 1".into());
+        app.tree.start_part = Some(("parts.resize", 7));
         assert!(select_tab(&mut app, second), "the other design is drawn for its window");
+        assert!(app.tree.picked_links.is_empty() && app.tree.picked_view.is_none() && app.tree.start_part.is_none());
         assert!(
             app.tree.picked_canvases.is_empty()
                 && app.tree.picked_joints.is_empty()
@@ -6281,6 +6297,9 @@ mod tests {
         assert_eq!(app.tree.picked_canvases, [1]);
         assert_eq!(app.tree.picked_joints, [2]);
         assert_eq!(app.tree.picked_timeline_groups, [3]);
+        assert_eq!(app.tree.picked_links, [4]);
+        assert_eq!(app.tree.picked_view.as_deref(), Some("View 1"));
+        assert_eq!(app.tree.start_part, Some(("parts.resize", 7)));
     }
 
     fn app() -> SolveApp {

@@ -3919,6 +3919,10 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
                     app.tree.clear_object_picks();
                     app.viewport.edit_dimensions = None;
                     let _ = app.run("select.clear", json!({}));
+                } else {
+                    // In an open sketch with nothing selected, Esc still lets go of the Browser's
+                    // picks; the sketch stays open.
+                    app.tree.clear_object_picks();
                 }
                 // A single Esc with nothing left to cancel keeps the sketch open (#1804); a quick
                 // second press finishes it (above).

@@ -1786,6 +1786,42 @@ fn a_cones_angle_is_read_between_its_silhouettes() {
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
 }
 
+/// A cone's half angle, one silhouette against its axis, named by the silhouette's side of the
+/// axis on the view: the 45° chamfer on an upright pin reads 45° left of its axis and right of it,
+/// saved with that side; a steep one atan(1/3) = 18.43°. A cone seen upright has no silhouette above
+/// its axis, which is refused with the drawing unchanged.
+#[test]
+fn a_cones_half_angle_is_read_from_one_silhouette_against_its_axis() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    run(&mut s, "drawing.close", json!({}));
+    let pin = |s: &mut Session, x: f64, name: &str, across: f64, down: f64| {
+        let base = json!({"radius": 10, "height": 20, "base": [x, 20, 0], "axis": "Z", "operation": "new", "body_name": name});
+        run(s, "solid.cylinder", base);
+        run(s, "solid.chamfer", json!({"edges": [[x + 10.0, 20, 20]], "distance": across, "distance2": down, "body": name}));
+        let (r, turn) = (10.0 - across / 2.0, -std::f64::consts::FRAC_PI_4);
+        [x + r * turn.det_cos(), 20.0 + r * turn.det_sin(), 20.0 - down / 2.0]
+    };
+    let (even, steep) = (pin(&mut s, 140.0, "Even", 2.0, 2.0), pin(&mut s, 180.0, "Steep", 1.0, 3.0));
+    run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
+    let reads = |reply: &Value, degrees: f64, text: &str| {
+        assert_eq!((reply["status"].as_str(), reply["text"].as_str()), (Some("ok"), Some(text)), "{reply}");
+        assert!((reply["value"].as_f64().unwrap() - degrees).abs() < 1e-6, "{reply}");
+    };
+    for side in ["left", "right"] {
+        let half = add(&mut s, view, json!({"cone": {"face": even, "half": side}}));
+        reads(&half, 45.0, "45.00°");
+        assert_eq!(half["record"]["kind"]["cone"]["half"], side, "{half}");
+    }
+    reads(&add(&mut s, view, json!({"cone": {"face": steep, "half": "left"}})), (1f64 / 3.0).det_atan().to_degrees(), "18.43°");
+    let included = add(&mut s, view, json!({"cone": {"face": even}}));
+    assert!(included["record"]["kind"]["cone"].get("half").is_none(), "no side saved without one: {included}");
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let e = refused(&mut s, json!({"view": ids::encode(view), "kind": {"cone": {"face": even, "half": "above"}}}));
+    assert!(e.contains("has no silhouette above its axis"), "{e}");
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+}
+
 /// Two bosses along X on the box's right face, radius 5 at z = 15 and radius 3 at z = 25, in the
 /// front view: near to near 2, near to far 8, far to near 12 and far to far 18, saved by each
 /// face's name and side; up the view the same. Two faces of one boss make its Ø10, which takes no
@@ -2732,7 +2768,7 @@ fn each_slot_reaches_its_own_reference() {
         ),
         (DimensionKind::Cylinder { face: face("f") }, vec![(SlotParam::Face, "face f")]),
         (DimensionKind::Sphere { face: face("f") }, vec![(SlotParam::Face, "face f")]),
-        (DimensionKind::Cone { face: face("f") }, vec![(SlotParam::Face, "face f")]),
+        (DimensionKind::Cone { face: face("f"), half: None }, vec![(SlotParam::Face, "face f")]),
         (DimensionKind::Silhouettes { a: side("a"), b: side("b"), direction }, vec![(a, "face a"), (b, "face b")]),
         (DimensionKind::Faces { a: face("a"), b: face("b"), direction }, vec![(a, "face a"), (b, "face b")]),
     ];

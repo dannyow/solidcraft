@@ -21,11 +21,11 @@
 use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
 use serde_json::{Value, json};
-use solidcraft_engine::cmd::DrawingOutline;
+use solidcraft_engine::cmd::{DrawingConeOutline, DrawingOutline};
 use solidcraft_engine::sketch::{LinearAxis, in_sector, linear_axis};
 use solidcraft_engine::{
     doc::{
-        drawing::dimension::{EdgePick, RoundFace},
+        drawing::dimension::{ConeSilhouette, EdgePick, RoundFace},
         ids,
     },
     drawing_dimension_paper::Turn,
@@ -156,6 +156,10 @@ pub(crate) struct Picked {
     /// angle, read once at the click ([`with_meeting`]): what the pointer's side measures the edge's
     /// angle against ([`meeting_angle`]). Empty for any other pick and for a hover.
     meeting: Vec<Picked>,
+    /// For an outline of a cone, which of its silhouettes the stroke is and the cone's axis on
+    /// paper, read once at the click ([`with_outline`]): which side of the stroke the pointer is on
+    /// chooses the included angle or this silhouette's against the axis ([`outline_kind`]).
+    cone: Option<DrawingConeOutline>,
 }
 
 /// What drew a picked line: an edge of the body, or the outline (silhouette) of its curved face, by
@@ -335,6 +339,14 @@ impl Picked {
         }
     }
 
+    /// Whether `at` is on the side of this outline's stroke that its cone's axis is on.
+    fn towards_axis(&self, cone: &DrawingConeOutline, at: Vec2) -> bool {
+        let Some(seg) = self.stroke.first() else { return true };
+        let (a, b) = (seg.point_at(0.0), seg.point_at(1.0));
+        let side = |p: Vec2| (b - a).perp().dot(p - a);
+        side(cone.axis[1]) * side(at) >= 0.0
+    }
+
     fn is_outline(&self) -> bool {
         matches!(self.of, Of::Outline(_))
     }
@@ -378,7 +390,7 @@ impl Picked {
 /// axes ([`Picked::on_view`]), as the command reads it, so horizontal and vertical turn with the view.
 pub(crate) fn kind_for(app: &SolveApp, picks: &[Picked], at: Vec2) -> Option<Value> {
     if picks.iter().any(Picked::is_outline) {
-        return outline_kind(picks);
+        return outline_kind(picks, at);
     }
     // The picks are all of one view, so of one turn.
     let at = picks.first()?.turn.back(at);
@@ -426,7 +438,7 @@ pub(crate) fn kind_for(app: &SolveApp, picks: &[Picked], at: Vec2) -> Option<Val
 /// [`on_sheet`]). Two
 /// outlines of different cylinders, parallel on paper, are the distance across them, each by the
 /// silhouette it is ([`DrawingOutline::sides`]). An outline with an edge measures nothing.
-fn outline_kind(picks: &[Picked]) -> Option<Value> {
+fn outline_kind(picks: &[Picked], at: Vec2) -> Option<Value> {
     // A face that couldn't be read goes as a cylinder's, as before the tool read surfaces, so the
     // engine's own reason shows.
     let of_face = |p: &Picked, part_waits: bool| {
@@ -439,6 +451,18 @@ fn outline_kind(picks: &[Picked]) -> Option<Value> {
         }
     };
     match picks {
+        // One outline of a cone: the pointer on the side of the stroke its axis is on (towards the
+        // other outline) is the included angle, on the other side this silhouette's against the axis.
+        [one] if one.cone.is_some_and(|cone| !one.towards_axis(&cone, at)) => {
+            let cone = one.cone?;
+            let half = match cone.silhouette {
+                ConeSilhouette::Above => "above",
+                ConeSilhouette::Below => "below",
+                ConeSilhouette::Left => "left",
+                ConeSilhouette::Right => "right",
+            };
+            Some(json!({"cone": {"face": one.edge(), "half": half}}))
+        }
         [one] => of_face(one, true),
         // Two outlines of one face: its size, or for part of a cylinder the engine's reason why not.
         [a, b] if a.body == b.body && a.of == b.of && a.path == b.path => of_face(a, false),
@@ -533,6 +557,7 @@ fn pick(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw: bool) -> R
             outline: None,
             round: None,
             meeting: Vec::new(),
+            cone: None,
         },
     )))
 }
@@ -545,7 +570,7 @@ fn with_outline(app: &SolveApp, view: u64, picked: Picked) -> Picked {
     let Of::Outline(face) = picked.of else { return picked };
     let at = picked.stroke.first().map(|seg| seg.point_at(0.5));
     let read = at.and_then(|at| solidcraft_engine::cmd::drawing_picked_outline(&app.session, view, &picked.body, face, &picked.path, at));
-    Picked { outline: read.and_then(|r| r.outline), round: read.map(|r| r.round), ..picked }
+    Picked { outline: read.and_then(|r| r.outline), round: read.map(|r| r.round), cone: read.and_then(|r| r.cone), ..picked }
 }
 
 /// How near on paper, in millimetres, a line's end must be to a picked edge's end to meet it.
@@ -577,6 +602,7 @@ fn with_meeting(app: &mut SolveApp, sheet: u64, view: u64, picked: Picked) -> Pi
                 outline: None,
                 round: None,
                 meeting: Vec::new(),
+                cone: None,
             };
             let Shape::Straight([p, q]) = line.shape else { continue };
             let parallel = (q - p).normalized().is_none_or(|d| dir.perp().dot(d).abs() < PARALLEL);
@@ -904,6 +930,7 @@ mod tests {
             outline: None,
             round: None,
             meeting: Vec::new(),
+            cone: None,
         };
         add(&mut app, &view, json!({"length": {"edge": picked.edge()}})).unwrap();
     }
@@ -926,6 +953,7 @@ mod tests {
             outline: None,
             round: None,
             meeting: Vec::new(),
+            cone: None,
         };
         let line = |z: f64| Shape::Straight([Vec2::new(0.0, z), Vec2::new(20.0, z)]);
         for picks in [[pick(bottom, line(0.0)), pick(top, line(10.0))], [pick(rim, Shape::Round(Vec2::new(10.0, 10.0))), pick(bottom, line(0.0))]] {
@@ -969,6 +997,7 @@ mod tests {
             outline: None,
             round: None,
             meeting: Vec::new(),
+            cone: None,
         };
         let line = |z: f64| Shape::Straight([Vec2::new(0.0, z), Vec2::new(20.0, z)]);
 
@@ -1021,6 +1050,7 @@ mod tests {
                 outline: None,
                 round: None,
                 meeting: Vec::new(),
+                cone: None,
             },
             Picked {
                 body: "Board".into(),
@@ -1032,6 +1062,7 @@ mod tests {
                 outline: None,
                 round: None,
                 meeting: Vec::new(),
+                cone: None,
             },
         ];
         let _ = occ1;
@@ -1075,6 +1106,7 @@ mod tests {
             outline: None,
             round: None,
             meeting: Vec::new(),
+            cone: None,
         };
 
         let plate_bottom = edge_on(&app, &|p| p.y.abs() < 1e-6 && p.z.abs() < 1e-6);

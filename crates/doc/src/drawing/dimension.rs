@@ -356,8 +356,13 @@ pub enum DimensionKind {
     /// lies on are the whole sphere, else its radius.
     Sphere { face: ModelFace },
     /// A cone's included angle, between its two silhouettes, on a view that doesn't look along its
-    /// axis: the cone a face of it lies on.
-    Cone { face: ModelFace },
+    /// axis: the cone a face of it lies on. With `half`, the angle of that one silhouette against
+    /// the cone's axis instead, half the included angle.
+    Cone {
+        face: ModelFace,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        half: Option<ConeSilhouette>,
+    },
     /// The distance between a silhouette of one cylinder and a silhouette of another, as the view
     /// shows them.
     Silhouettes { a: Silhouette, b: Silhouette, direction: LinearDirection },
@@ -378,7 +383,7 @@ impl DimensionKind {
             DimensionKind::Baseline { origin, targets, .. } | DimensionKind::Ordinate { origin, targets, .. } => {
                 std::iter::once(origin).chain(targets).flat_map(ModelPoint::references).collect()
             }
-            DimensionKind::Cylinder { face } | DimensionKind::Sphere { face } | DimensionKind::Cone { face } => vec![Reference::Face(face)],
+            DimensionKind::Cylinder { face } | DimensionKind::Sphere { face } | DimensionKind::Cone { face, .. } => vec![Reference::Face(face)],
             DimensionKind::Silhouettes { a, b, .. } => vec![Reference::Face(&a.face), Reference::Face(&b.face)],
             DimensionKind::Faces { a, b, .. } => vec![Reference::Face(a), Reference::Face(b)],
         }
@@ -491,7 +496,7 @@ impl Drawing {
                 require(d.override_text.is_none(), instead)?;
                 require(d.tolerance.is_none(), || "a set shows each target's number, never a tolerance".into())?;
             }
-            DimensionKind::Cylinder { face } | DimensionKind::Sphere { face } | DimensionKind::Cone { face } => check_face(face)?,
+            DimensionKind::Cylinder { face } | DimensionKind::Sphere { face } | DimensionKind::Cone { face, .. } => check_face(face)?,
             DimensionKind::Silhouettes { a, b, direction } => {
                 check_face(&a.face)?;
                 check_face(&b.face)?;
@@ -1131,6 +1136,19 @@ impl Document {
         Ok(SeenCylinder { cylinder: on.cylinder, way, on: [on.covers(way), on.covers(-way)] })
     }
 
+    /// The cone `face` lies on, as the view through `basis` shows it, in the design's frame: its
+    /// apex, its unit axis, and the ways from the apex along its two silhouettes.
+    pub fn seen_cone(&self, model: &Model, face: &ModelFace, basis: &Plane) -> std::result::Result<SeenCone, Status> {
+        let mut lookup = Lookup::new(self, model);
+        let (on, cone) = lookup.on_surface(face, "cone", |c| if let Curved::Cone(c) = c { Some(*c) } else { None })?;
+        let flattens = || Status::lost("its occurrence flattens it");
+        let to_body = mat_inverse(&on.frame).ok_or_else(flattens)?;
+        let seen = Plane::new(cone.apex, apply_vector(&to_body, basis.x), apply_vector(&to_body, basis.y)).ok_or_else(flattens)?;
+        let (sides, _) = cone.silhouettes(&seen).map_err(|e| Status::Unmeasurable(e.0.to_string()))?;
+        let axis = apply_vector(&on.frame, cone.axis).normalized().ok_or_else(flattens)?;
+        Ok(SeenCone { apex: apply_point(&on.frame, cone.apex), axis, ways: sides.map(|w| apply_vector(&on.frame, w)) })
+    }
+
     /// The cylinder `face` lies on (the pieces it was cut into, all on one), in the design's frame
     /// with a unit axis: what a bend note finds its bend by.
     pub fn face_cylinder(&self, model: &Model, face: &ModelFace) -> std::result::Result<Cylinder, Status> {
@@ -1365,6 +1383,71 @@ struct OnSurface {
     /// The kernel's tolerance for faces on one surface of the body.
     tol: f64,
     exact: bool,
+}
+
+/// A cone as a view shows it ([`Document::seen_cone`]), in the design's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeenCone {
+    pub apex: Vec3,
+    pub axis: Vec3,
+    /// From the apex along its two silhouettes ([`ConeSilhouette::of`] names each).
+    pub ways: [Vec3; 2],
+}
+
+/// One of a cone's two silhouettes in a view, by the side of the cone's axis it is on along the
+/// view's own axes (before the view is turned on its sheet): which one a half-angle dimension reads
+/// against the axis. A cone across the view has one above and one below its axis, a cone up the
+/// view one left and one right, whichever way its axis points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConeSilhouette {
+    Above,
+    Below,
+    Left,
+    Right,
+}
+
+impl ConeSilhouette {
+    /// How a message says it: "above", "below", "left of" or "right of".
+    pub fn words(self) -> &'static str {
+        match self {
+            ConeSilhouette::Above => "above",
+            ConeSilhouette::Below => "below",
+            ConeSilhouette::Left => "left of",
+            ConeSilhouette::Right => "right of",
+        }
+    }
+
+    /// Which of `ways` (from a cone's apex along its two silhouettes) this is, on the view whose own
+    /// axes are `x` and `y`; none when the two are level that way (the cone's axis runs along it).
+    pub fn pick(self, ways: [Vec3; 2], x: Vec3, y: Vec3) -> Option<usize> {
+        let (along, larger) = match self {
+            ConeSilhouette::Above => (y, true),
+            ConeSilhouette::Below => (y, false),
+            ConeSilhouette::Right => (x, true),
+            ConeSilhouette::Left => (x, false),
+        };
+        let (a, b) = (ways[0].dot(along), ways[1].dot(along));
+        if (a - b).abs() < 1e-9 {
+            return None;
+        }
+        Some(if (a > b) == larger { 0 } else { 1 })
+    }
+
+    /// The name of silhouette `index` of `ways` on the view whose own axes are `x` and `y`, with the
+    /// cone's `axis`: above or below when the axis runs more across the view than up it, else left
+    /// or right.
+    pub fn of(index: usize, ways: [Vec3; 2], axis: Vec3, x: Vec3, y: Vec3) -> ConeSilhouette {
+        let other = 1 - index.min(1);
+        let (this, that) = (ways[index.min(1)], ways[other]);
+        if axis.dot(x).abs() >= axis.dot(y).abs() {
+            if this.dot(y) >= that.dot(y) { ConeSilhouette::Above } else { ConeSilhouette::Below }
+        } else if this.dot(x) >= that.dot(x) {
+            ConeSilhouette::Right
+        } else {
+            ConeSilhouette::Left
+        }
+    }
 }
 
 /// The surface a face lies on, as a dimension reads its outline in a view: a cylinder's Ø, a cone's
@@ -1749,7 +1832,7 @@ impl<'a> Lookup<'a> {
             }
             DimensionKind::Cylinder { face } => self.cylinder(face, basis),
             DimensionKind::Sphere { face } => self.sphere(face, basis),
-            DimensionKind::Cone { face } => self.cone(face, basis),
+            DimensionKind::Cone { face, half } => self.cone(face, *half, basis),
             DimensionKind::Silhouettes { a, b, direction } => self.silhouettes(a, b, *direction, basis),
             DimensionKind::Faces { a, b, direction } => self.faces(a, b, *direction, basis),
         }
@@ -2188,8 +2271,11 @@ impl<'a> Lookup<'a> {
     /// The included angle of the cone `face` lies on, between its two silhouettes on the view through
     /// `basis`: both must lie on the body's faces on that cone ([`ray_on`]), so half a cone is
     /// refused. Its points are each silhouette's piece on them, from the end nearer the apex, as an
-    /// angle's two edges are.
-    fn cone(&mut self, face: &ModelFace, basis: &Plane) -> std::result::Result<Found, Status> {
+    /// angle's two edges are. With `half`, the angle of that one silhouette against the axis: only
+    /// that silhouette must lie on the body, and its points are its piece and a line parallel to the
+    /// axis from the piece's end farther from the apex, as long as the piece runs along the axis. The
+    /// two meet at that end, so the angle is drawn there, outside the cone, as a chamfer's is.
+    fn cone(&mut self, face: &ModelFace, half: Option<ConeSilhouette>, basis: &Plane) -> std::result::Result<Found, Status> {
         let (on, cone) = self.on_surface(face, "cone", |c| if let Curved::Cone(c) = c { Some(*c) } else { None })?;
         let state = Arc::clone(&self.state);
         let b = state.bodies.get(on.body).ok_or_else(|| Status::lost("its body no longer exists"))?;
@@ -2202,14 +2288,33 @@ impl<'a> Lookup<'a> {
         // Every point of the body is within this of the apex.
         let reach = cone.apex.dist(bounds.center()) + bounds.size().len() / 2.0;
         let rim = rim(b, &on.faces);
+        let ways = match half {
+            None => sides.to_vec(),
+            Some(which) => {
+                let i = which
+                    .pick(sides, seen.x, seen.y)
+                    .ok_or_else(|| Status::Unmeasurable(format!("face `{}` has no silhouette {} its axis in this view", face.name, which.words())))?;
+                vec![sides[i]]
+            }
+        };
         let mut points = Vec::with_capacity(4);
-        for way in sides {
-            let (near, far) = ray_on(b, cone.apex, cone.axis, way, reach, &on.faces, &rim)?.ok_or_else(|| {
-                Status::Unmeasurable(format!("face `{}` isn't a whole cone in this view: one of its silhouettes isn't on it", face.name))
+        for way in ways {
+            let (near, far) = ray_on(b, cone.apex, cone.axis, way, reach, &on.faces, &rim)?.ok_or_else(|| match half {
+                None => Status::Unmeasurable(format!("face `{}` isn't a whole cone in this view: one of its silhouettes isn't on it", face.name)),
+                Some(_) => Status::Unmeasurable(format!("face `{}`'s silhouette isn't on it in this view", face.name)),
             })?;
             points.extend([near, far].map(|t| apply_point(&on.frame, cone.apex + way * t)));
+            if half.is_some() {
+                // Parallel to the axis from the far end, back towards the apex as far as the piece runs
+                // along the axis, in the order the piece runs, so the smaller angle is the half angle.
+                let axis = cone.axis.normalized().ok_or_else(|| Status::Unmeasurable("the cone's axis is zero".into()))?;
+                let end = cone.apex + way * far;
+                let back = axis * ((far - near) * cone.half_angle.det_cos());
+                points.extend([end - back, end].map(|p| apply_point(&on.frame, p)));
+            }
         }
-        let measured = Measured { value: 2.0 * cone.half_angle, foreshortened };
+        let value = if half.is_some() { cone.half_angle } else { 2.0 * cone.half_angle };
+        let measured = Measured { value, foreshortened };
         Ok(Found::new(measured, points, on.exact))
     }
 

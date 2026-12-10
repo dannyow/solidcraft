@@ -12,8 +12,8 @@ use cad_values::{Vec2, Vec3};
 use serde_json::{Value, json};
 use solidcraft_doc::display_units::unit_scale;
 use solidcraft_doc::drawing::dimension::{
-    Candidate, CornerPick, DEFAULT_DECIMALS, Dimension, DimensionKind, DimensionTolerance, EdgePick, LinePick, ModelEdge, ModelFace, ModelPoint,
-    Reference, Resolved, RoundFace, SeenCylinder, SetKind, Silhouette, Status, TextPlace, check_chain_length, check_set_targets,
+    Candidate, ConeSilhouette, CornerPick, DEFAULT_DECIMALS, Dimension, DimensionKind, DimensionTolerance, EdgePick, LinePick, ModelEdge, ModelFace,
+    ModelPoint, Reference, Resolved, RoundFace, SeenCylinder, SetKind, Silhouette, Status, TextPlace, check_chain_length, check_set_targets,
 };
 use solidcraft_doc::drawing::line_maths::LineCoords;
 use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide};
@@ -69,7 +69,7 @@ pub static COMMANDS: &[CommandSpec] = &[
              half a turn or more}}, {cylinder: {face: a face of a whole cylinder the view doesn't see end-on, read as Ø between its \
              silhouettes}}, {sphere: {face: a face of a sphere, read as SØ when the body's faces on it are the whole sphere, else as SR \
              on the arc of its outline in the view that is on them}}, {cone: {face: a face of a cone whose two silhouettes in the view \
-             are on it, read as its included angle, foreshortened unless the view's plane holds its axis}}, {silhouettes: {a, b: {face, side: near or far, the silhouette nearer the other cylinder or farther}, \
+             are on it, read as its included angle, foreshortened unless the view's plane holds its axis; half?: above, below, left or right, the silhouette on that side of the axis along the view's own axes, read as its angle against the axis instead}}, {silhouettes: {a, b: {face, side: near or far, the silhouette nearer the other cylinder or farther}, \
              direction?: as a linear one's, aligned being square to them}: two of one cylinder make its cylinder dimension}, \
              {faces: {a, b: flat, parallel faces the view sees edge-on, or an outside cylinder or sphere, read at its tangent square to the direction, \
              direction?: as a linear one's, aligned being square to a flat one (two curved faces take a direction)}}, \
@@ -190,7 +190,7 @@ fn added(s: &mut Session, request: AddParams) -> Result<Value> {
         KindParam::Radial { edge: e, diameter } => DimensionKind::Radial { edge: edge(&e)?, diameter: diameter.unwrap_or(false) },
         KindParam::Cylinder { face: f } => DimensionKind::Cylinder { face: face(&f)? },
         KindParam::Sphere { face: f } => DimensionKind::Sphere { face: face(&f)? },
-        KindParam::Cone { face: f } => DimensionKind::Cone { face: face(&f)? },
+        KindParam::Cone { face: f, half } => DimensionKind::Cone { face: face(&f)?, half },
         KindParam::Silhouettes { a, b, direction } => {
             let silhouette = |s: &SilhouetteParam| face(&s.face).map(|face| Silhouette { face, side: s.side });
             doc.silhouettes_kind(model, silhouette(&a)?, silhouette(&b)?, direction).map_err(|why| bad(ADD, why.to_string()))?
@@ -570,7 +570,7 @@ fn slot(kind: &mut DimensionKind, slot: SlotParam) -> Result<Slot<'_>> {
             SlotParam::Point(k) => targets.get_mut(k).map(Slot::Point),
             _ => None,
         },
-        DimensionKind::Cylinder { face } | DimensionKind::Sphere { face } | DimensionKind::Cone { face } => {
+        DimensionKind::Cylinder { face } | DimensionKind::Sphere { face } | DimensionKind::Cone { face, .. } => {
             (slot == SlotParam::Face).then_some(Slot::Face(face))
         }
         DimensionKind::Silhouettes { a, b, .. } => a_or_b(slot, &mut a.face, &mut b.face).map(Slot::Face),
@@ -1214,6 +1214,8 @@ fn outline(s: &Session, view: u64, body: &str, face: usize, path: &[u64], at_mm:
 pub struct PickedOutline {
     pub round: RoundFace,
     pub outline: Option<Outline>,
+    /// On a cone, which of its outlines this is and its axis on paper.
+    pub cone: Option<ConeOutline>,
 }
 
 /// The outline of face `face` (its index among body `body`'s faces, placed through `path`) that view
@@ -1232,7 +1234,8 @@ pub fn picked_outline(s: &Session, view: u64, body: &str, face: usize, path: &[u
     let from = sessions.of_view(d, view);
     let round = from.doc.face_round(&from.model, &face)?;
     let outline = (round == RoundFace::Cylinder).then(|| cylinder_outline(from, &face, &basis, &on, at_mm)).flatten();
-    Some(PickedOutline { round, outline })
+    let cone = (round == RoundFace::Cone).then(|| cone_outline(from, &face, &basis, &on, at_mm)).flatten();
+    Some(PickedOutline { round, outline, cone })
 }
 
 /// The outline of the cylinder `face` lies on, read on `from`, that the view through `basis`, placed
@@ -1259,6 +1262,36 @@ fn cylinder_outline(
         }
     };
     Some(Outline { seen, way })
+}
+
+/// A cone's outline as a view draws it ([`picked_outline`]): which of its two silhouettes a stroke
+/// is, by its side of the axis on the view ([`ConeSilhouette`]), and its axis on paper, from the apex one unit along (sheet mm from the lower-left corner).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConeOutline {
+    pub silhouette: ConeSilhouette,
+    pub axis: [Vec2; 2],
+}
+
+/// The outline of the cone `face` lies on, read on `from`, that the view through `basis`, placed `on`
+/// its sheet, draws through `at_mm` ([`picked_outline`]): which silhouette it is, by the side of the
+/// cone's axis on paper that `at_mm` is on, and the axis on paper.
+fn cone_outline(
+    from: &Session,
+    face: &ModelFace,
+    basis: &cad_values::Plane,
+    on: &crate::drawing_view::ViewOnSheet,
+    at_mm: Vec2,
+) -> Option<ConeOutline> {
+    let seen = from.doc.seen_cone(&from.model, face, basis).ok()?;
+    let paper = |p: Vec3| on.centre + on.frame.to_paper(p);
+    let (apex, along) = (paper(seen.apex), paper(seen.apex + seen.axis));
+    let axis = along - apex;
+    let side = |v: Vec2| axis.perp().dot(v);
+    let first = side(paper(seen.apex + seen.ways[0]) - apex);
+    let at = side(at_mm - apex);
+    let index = if first * at >= 0.0 { 0 } else { 1 };
+    let silhouette = ConeSilhouette::of(index, seen.ways, seen.axis, basis.x, basis.y);
+    Some(ConeOutline { silhouette, axis: [apex, along] })
 }
 
 /// How a command's answer says where a reference stands with the model: the status's word, why

@@ -520,7 +520,7 @@ fn a_cylinder_sphere_or_cone_dimension_saves_its_face() {
     let kinds = [
         ("cylinder", DimensionKind::Cylinder { face: face.clone() }),
         ("sphere", DimensionKind::Sphere { face: face.clone() }),
-        ("cone", DimensionKind::Cone { face: face.clone() }),
+        ("cone", DimensionKind::Cone { face: face.clone(), half: None }),
     ];
     for (key, kind) in kinds {
         let (mut d, _) = measured();

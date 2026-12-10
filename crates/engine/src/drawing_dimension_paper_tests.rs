@@ -307,7 +307,7 @@ fn a_spheres_size_is_drawn_as_its_label_says() {
 fn a_cones_angle_is_drawn_between_its_silhouettes() {
     let (c, s) = (0.5, 3f64.sqrt() / 2.0);
     let sides = [[0.0, 0.0], [-50.0 * s, -50.0 * c], [0.0, 0.0], [50.0 * s, -50.0 * c]];
-    let tips = parts(&drawn(DimensionKind::Cone { face: face() }, 20.0, &sides, "120.0°", "1:1")).1;
+    let tips = parts(&drawn(DimensionKind::Cone { face: face(), half: None }, 20.0, &sides, "120.0°", "1:1")).1;
     assert!(tips.len() == 2 && tips.iter().all(|t| close(t.len(), 20.0) && t.y < 0.0), "below the apex: {tips:?}");
     let between = (tips[0].dot(tips[1]) / 400.0).clamp(-1.0, 1.0).det_acos();
     assert!((between - 120f64.to_radians()).abs() < 1e-9, "{tips:?}");
@@ -353,7 +353,7 @@ fn a_narrow_angles_number_goes_outside_the_angle() {
     // A cone 10° across, its silhouettes running out from its apex: the same.
     let (c, s) = ((ten / 2.0).det_cos(), (ten / 2.0).det_sin());
     let sides = [[0.0, 0.0], [50.0 * c, -50.0 * s], [0.0, 0.0], [50.0 * c, 50.0 * s]];
-    let group = drawn(DimensionKind::Cone { face: face() }, 10.0, &sides, "10.0°", "1:1");
+    let group = drawn(DimensionKind::Cone { face: face(), half: None }, 10.0, &sides, "10.0°", "1:1");
     let rays = [Vec2::new(c, -s), Vec2::new(c, s)];
     let (centre, crossed) = text_crossed(&group, Vec2::ZERO, rays);
     assert!(!crossed && centre.dot(rays[1].perp()) > 0.0, "beyond the counter-clockwise side: {centre:?} {:?}", parts(&group));
@@ -736,7 +736,7 @@ fn a_dimension_with_no_points_has_no_lines() {
         DimensionKind::Radial { edge: edge(), diameter: false },
         DimensionKind::Cylinder { face: face() },
         DimensionKind::Sphere { face: face() },
-        DimensionKind::Cone { face: face() },
+        DimensionKind::Cone { face: face(), half: None },
     ] {
         assert!(laid(&dimension(kind, 10.0, TextPlace::Centred), &lost, &view_at("1:1")).is_none());
     }
@@ -1042,7 +1042,7 @@ fn a_dragged_dimension_lays_out_where_it_was_dragged() {
     let square = read(&[[10.0, 0.0], [50.0, 0.0], [0.0, 10.0], [0.0, 50.0]], "90");
     let (c, s) = (0.5, 3f64.sqrt() / 2.0);
     let sides = read(&[[0.0, 0.0], [-50.0 * s, -50.0 * c], [0.0, 0.0], [50.0 * s, -50.0 * c]], "120.0°");
-    for (kind, r, p) in [(angle, square, at(15.0, 20.0)), (DimensionKind::Cone { face: face() }, sides, at(-7.0, -24.0))] {
+    for (kind, r, p) in [(angle, square, at(15.0, 20.0)), (DimensionKind::Cone { face: face(), half: None }, sides, at(-7.0, -24.0))] {
         let d = dimension(kind, 20.0, TextPlace::Centred);
         let arc = after(&d, &r, Drag::Line(p));
         assert!(lines_as(&arc, LineRole::Dimension).iter().flat_map(|line| line.iter()).all(|q| close(q.len(), 25.0)), "{arc:?}");
@@ -1108,7 +1108,7 @@ fn hostile_points_and_offsets_never_panic() {
             DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Aligned },
             DimensionKind::Cylinder { face: face() },
             DimensionKind::Sphere { face: face() },
-            DimensionKind::Cone { face: face() },
+            DimensionKind::Cone { face: face(), half: None },
         ];
         let to = Vec2::new(pick(&mut next), pick(&mut next));
         for kind in kinds {

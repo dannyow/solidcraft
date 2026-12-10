@@ -4001,3 +4001,47 @@ fn profile_sheet_dimension_drag() {
         h.frames(4);
     }
 }
+
+/// A design made by `make`, drawn from the top at 1:1 at (140, 180) on sheet 1, the Dimension tool in hand.
+fn top_dimensioning(make: &[(&str, Value)]) -> Harness {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    for (command, params) in make {
+        h.app.run(command, params.clone()).unwrap();
+    }
+    h.app.run("drawing.create", json!({})).unwrap();
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "position_mm": [140, 180]})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    h
+}
+
+/// One click on a slanted edge and the pointer's side choose what it measures: across from the
+/// edge on a side where another line meets one of its ends, the angle against that line, the one
+/// meeting the end nearer the pointer, in the sector the pointer is in; on a side no line meets,
+/// the edge's length, as before, and past an end its width or height. A wedge 40 long and 20 wide
+/// whose far side runs 0 to 30, seen from the top at 1:1, has a slanted edge from (30, 20) to
+/// (40, 0): atan(20 / 10) = 63.43° against its near side, 180° - 63.43° = 116.57° inside the corner
+/// with its far side, sqrt(10² + 20²) = 22.36 long, 10 wide.
+#[test]
+fn dimension_tool_measures_a_slanted_edges_angle_by_the_pointers_side() {
+    let wedge = json!({"length": 40, "width": 20, "height": 10, "top_x_min": 0, "top_x_max": 30, "top_z_min": 0, "top_z_max": 10});
+    // On paper the wedge runs x 120 to 160, y 170 to 190; the slanted edge from (160, 170) to (150, 190).
+    for (at, text, kind) in [
+        ((152.0, 174.0), "63.43°", "angle"),
+        ((152.0, 186.0), "116.57°", "angle"),
+        ((163.0, 181.0), "22.36", "length"),
+        ((166.0, 160.0), "10.00", "length"),
+    ] {
+        let mut h = top_dimensioning(&[("solid.wedge", wedge.clone())]);
+        let before: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
+        click_paper(&mut h, 157.5, 180.0);
+        click_paper(&mut h, at.0, at.1);
+        let read = added_dimension(&mut h, &before);
+        assert_eq!(read["text"], text, "placed at {at:?}: {read}");
+        assert!(read["record"]["kind"][kind].is_object(), "placed at {at:?}: {read}");
+    }
+}

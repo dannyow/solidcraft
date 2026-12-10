@@ -635,6 +635,34 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool
     Ok(Some(LineHit { view, body, source, distance_mm, path, turn }))
 }
 
+/// The lines of view `view` on sheet `sheet` that start or end within `tol_mm` of `point_mm`, as the
+/// sheet shows them now (drawing nothing): the lines meeting an end of a picked line, which a
+/// one-click angle on a slanted edge measures against. Only strokes with a model source.
+pub fn lines_ending_at(s: &mut Session, sheet: u64, view: u64, point_mm: Vec2, tol_mm: f64) -> Result<Vec<LineHit>> {
+    let d = s.drawing(CMD)?.clone();
+    extract(s, sheet)?;
+    let centre = views_on(s, &d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| centre);
+    let (Some(centre), Some(entry)) = (centre, s.drawing_scenes.views.get(&view)) else { return Ok(Vec::new()) };
+    let Drawn { group: Some(group), owners: Some(owners), .. } = &entry.drawn else { return Ok(Vec::new()) };
+    let turn = crate::drawing_dimension_paper::Turn::of(entry.view.rotation);
+    let mut found = Vec::new();
+    for (at, item) in group.items.iter().enumerate() {
+        let Item::Stroke { path, .. } = item else { continue };
+        let Some((body, source)) =
+            owners.items.get(at).copied().flatten().and_then(|(shown, source)| Some((owners.bodies.get(shown)?.clone(), source)))
+        else {
+            continue;
+        };
+        let path = shifted(path, centre);
+        let (Some(first), Some(last)) = (path.first(), path.last()) else { continue };
+        let distance_mm = first.point_at(0.0).dist(point_mm).min(last.point_at(1.0).dist(point_mm));
+        if distance_mm <= tol_mm {
+            found.push(LineHit { view, body, source, distance_mm, path, turn });
+        }
+    }
+    Ok(found)
+}
+
 /// The id of the sheet `named` names in `drawing` (its id or its one name), refused as `cmd`: the
 /// sheet a command asks to draw.
 pub fn sheet_id(drawing: &Drawing, named: &str, cmd: &str) -> Result<u64> {

@@ -3004,12 +3004,34 @@ fn browser_body_delete_takes_a_picked_canvas_or_joint_with_it() {
     delete_from_menu(&mut h, &Target::Body { name: "One".into() });
     assert_eq!(shown_bodies(&h.app, &["One", "Two"]), ["Two"], "{:?}", h.app.status);
     assert!(h.app.session.doc.canvases.is_empty(), "the picked canvas goes with the body");
-    // A picked joint: the menu's Delete sends it as the Del key does.
-    let (mut h, _) = bodies_and_sketch();
-    h.app.run("select.set", json!({"items": [{"type": "body", "name": "One"}]})).unwrap();
-    h.app.tree.picked_joints = vec![7];
-    let delete = find(&context_menu::items(&h.app, &Target::Body { name: "One".into() }), "Delete");
-    assert_eq!(delete.params, Some(crate::delete::selection_params(&h.app)));
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+    assert_eq!(shown_bodies(&h.app, &["One", "Two"]), ["One", "Two"], "one Undo");
+    assert_eq!(h.app.session.doc.canvases.len(), 1, "Undo brings the canvas back");
+    // A joint between two parts, picked beside a loose body.
+    let mut h = crate::scenario::Harness::new();
+    for (name, x) in [("A", 0), ("B", 20)] {
+        h.app.run("component.activate", json!({"component": "root"})).unwrap();
+        h.app.run("component.create", json!({"name": name, "grounded": false})).unwrap();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [x, 0, 0]})).unwrap();
+    }
+    h.app.run("component.activate", json!({"component": "root"})).unwrap();
+    let joint =
+        h.app.run("joint.create", json!({"type": "rigid", "name": "Glue", "a": {"face": [5, 5, 10]}, "b": {"face": [25, 5, 0]}})).unwrap()["joint"]
+            .as_u64()
+            .unwrap();
+    h.app.run("solid.box", json!({"body_name": "Loose", "length": 10, "width": 10, "height": 10, "corner": [60, 0, 0], "operation": "new"})).unwrap();
+    h.frames(2);
+    let has_joint = |h: &crate::scenario::Harness| h.app.session.doc.assembly.joints.iter().any(|j| j.id == joint);
+    h.app.run("select.set", json!({"items": [{"type": "body", "name": "Loose"}]})).unwrap();
+    h.app.tree.picked_joints = vec![joint];
+    delete_from_menu(&mut h, &Target::Body { name: "Loose".into() });
+    assert!(shown_bodies(&h.app, &["Loose"]).is_empty(), "{:?}", h.app.status);
+    assert!(!has_joint(&h), "the picked joint goes with the body");
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+    assert_eq!(shown_bodies(&h.app, &["Loose"]), ["Loose"], "one Undo");
+    assert!(has_joint(&h), "Undo brings the joint back");
 }
 
 /// #29449: with a body and a sketch selected, Delete on the sketch's Browser row deletes both, as

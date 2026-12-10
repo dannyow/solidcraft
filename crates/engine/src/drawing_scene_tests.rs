@@ -760,6 +760,29 @@ fn a_view_with_hidden_lines_draws_them_as_its_snapshot_does() {
     assert!(same_within(&ours, &snapped.groups[0], 1e-9), "{ours:?} {:?}", snapped.groups[0]);
 }
 
+/// The lines meeting a point are the solid strokes of the view that start or end there, which a
+/// one-click angle on a slanted edge measures against. The front view at 1:2 draws the block from
+/// (125, 145) to (175, 155) on paper; the pocket cut 40 x 10 mm into its back face, x 30 to 70 and
+/// z 5 to 15, is a hidden (dashed) rectangle from (140, 147.5) to (160, 152.5). Two lines end at the
+/// block's corner; at the pocket's corner only dashed ones end, so none meets it; nothing ends in
+/// the middle of the bottom edge.
+#[test]
+fn the_lines_ending_at_a_point_are_the_solid_strokes_ending_there() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let drawing = ids::encode(s.open_drawing.unwrap());
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "solid.box", json!({"length": 40, "width": 10, "height": 10, "corner": [30, 40, 5], "operation": "cut", "targets": ["Block"]}));
+    run(&mut s, "drawing.open", json!({"drawing": drawing}));
+    run(&mut s, "drawing.view.edit", json!({"view": ids::encode(front), "set": {"visual_style": "visible_hidden"}}));
+    settled(&mut s, sheet);
+    let ending = |s: &mut Session, x: f64, y: f64| lines_ending_at(s, sheet, front, Vec2::new(x, y), 0.01).unwrap();
+    let corner = ending(&mut s, 125.0, 145.0);
+    assert_eq!(corner.len(), 2, "{corner:?}");
+    assert!(corner.iter().all(|hit| hit.view == front && hit.distance_mm <= 0.01), "{corner:?}");
+    assert!(ending(&mut s, 140.0, 147.5).is_empty(), "the pocket's hidden lines meet nothing");
+    assert!(ending(&mut s, 150.0, 145.0).is_empty(), "no line ends mid-edge");
+}
+
 /// A sheet's view draws each part's hidden lines by that part's own style. The reference part sits
 /// 10 mm behind the model part and 10 mm to its right, so from the front the model hides part of it:
 /// those lines are dashed when the reference style draws hidden lines, whatever the model's style,

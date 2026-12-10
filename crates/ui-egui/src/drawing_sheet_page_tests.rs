@@ -4230,3 +4230,90 @@ fn balloon_tip_respects_drawn_flag_and_group_drag() {
         "Reset Arrow Tip clears manual tip from balloon circle right-click"
     );
 }
+
+/// A design made by `make`, drawn from the top at 1:1 at (140, 180) on sheet 1, the Dimension tool in hand.
+fn top_dimensioning(make: &[(&str, Value)]) -> Harness {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    for (command, params) in make {
+        h.app.run(command, params.clone()).unwrap();
+    }
+    h.app.run("drawing.create", json!({})).unwrap();
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "position_mm": [140, 180]})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    h
+}
+
+/// One click on a slanted edge and the pointer's side choose what it measures: across from the
+/// edge on a side where another line meets one of its ends, the angle against that line, the one
+/// meeting the end nearer the pointer, in the sector the pointer is in; on a side no line meets,
+/// the edge's length, as before, and past an end its width or height. A wedge 40 long and 20 wide
+/// whose far side runs 0 to 30, seen from the top at 1:1, has a slanted edge from (30, 20) to
+/// (40, 0): atan(20 / 10) = 63.43° against its near side, 180° - 63.43° = 116.57° inside the corner
+/// with its far side, sqrt(10² + 20²) = 22.36 long, 10 wide.
+#[test]
+fn dimension_tool_measures_a_slanted_edges_angle_by_the_pointers_side() {
+    let wedge = json!({"length": 40, "width": 20, "height": 10, "top_x_min": 0, "top_x_max": 30, "top_z_min": 0, "top_z_max": 10});
+    // On paper the wedge runs x 120 to 160, y 170 to 190; the slanted edge from (160, 170) to (150, 190).
+    for (at, text, kind) in [
+        ((152.0, 174.0), "63.43°", "angle"),
+        ((152.0, 186.0), "116.57°", "angle"),
+        ((163.0, 181.0), "22.36", "length"),
+        ((166.0, 160.0), "10.00", "length"),
+    ] {
+        let mut h = top_dimensioning(&[("solid.wedge", wedge.clone())]);
+        let before: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
+        click_paper(&mut h, 157.5, 180.0);
+        click_paper(&mut h, at.0, at.1);
+        let read = added_dimension(&mut h, &before);
+        assert_eq!(read["text"], text, "placed at {at:?}: {read}");
+        assert!(read["record"]["kind"][kind].is_object(), "placed at {at:?}: {read}");
+    }
+}
+
+/// A slanted edge with a line meeting it on each side (a slanted step between a lower and an upper
+/// floor) keeps its length across from its middle third, on either side, and its end thirds give the
+/// angle against the line meeting that end, in the sector the pointer is in. The same in a view
+/// turned on its sheet. Seen from the top at 1:1, a 70 x 10 block from y = -10 and a wedge on it
+/// whose far side runs 0 to 30 draw from (105, 165) to (175, 195) on paper: the slanted edge runs
+/// from (145, 175) to (135, 195), sqrt(10² + 20²) = 22.36 long; the lower floor's edge meets it at
+/// (145, 175) on its right, the upper floor's at (135, 195) on its left, each at
+/// 180° - atan(20 / 10) = 116.57° in the sector the pointer is in.
+#[test]
+fn dimension_tool_keeps_a_slanted_steps_length_across_its_middle_third() {
+    let wedge =
+        json!({"length": 40, "width": 20, "height": 10, "top_x_min": 0, "top_x_max": 30, "top_z_min": 0, "top_z_max": 10, "operation": "join"});
+    let step = [("solid.box", json!({"length": 70, "width": 10, "height": 10, "corner": [0, -10, 0]})), ("solid.wedge", wedge)];
+    for turn in [0.0, 90.0] {
+        // The view turns about its centre, (140, 180) on paper, a quarter turn anticlockwise.
+        let turned = |(x, y): (f32, f32)| {
+            let (dx, dy) = (x - 140.0, y - 180.0);
+            if turn == 0.0 { (x, y) } else { (140.0 - dy, 180.0 + dx) }
+        };
+        for (at, text, kind) in [
+            ((142.7, 186.3), "22.36", "length"),
+            ((137.3, 183.7), "22.36", "length"),
+            ((146.0, 179.7), "116.57°", "angle"),
+            ((134.0, 190.3), "116.57°", "angle"),
+        ] {
+            let mut h = top_dimensioning(&step);
+            if turn != 0.0 {
+                let view = h.app.session.drawing("drawing.inspect").unwrap().views[0].id;
+                h.app.run("drawing.view.edit", json!({"view": solidcraft_engine::doc::ids::encode(view), "set": {"rotation": turn}})).unwrap();
+                settle(&mut h);
+            }
+            let before: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
+            let (x, y) = turned((140.0, 185.0));
+            click_paper(&mut h, x, y);
+            let (x, y) = turned(at);
+            click_paper(&mut h, x, y);
+            let read = added_dimension(&mut h, &before);
+            assert_eq!(read["text"], text, "turned {turn}, placed at {at:?}: {read}");
+            assert!(read["record"]["kind"][kind].is_object(), "turned {turn}, placed at {at:?}: {read}");
+        }
+    }
+}

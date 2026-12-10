@@ -694,7 +694,8 @@ pub(crate) mod tests {
     }
 
     /// Started from the ribbon with nothing selected while a menu's start waits, Change Part Size
-    /// asks for a part and leaves the waiting start alone: that form still opens on its part.
+    /// finds the waiting start's part and waits again with it, with no message: the form still
+    /// opens on the part the menu named.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn part_size_started_with_no_part_while_a_menu_start_waits_leaves_it_its_part() {

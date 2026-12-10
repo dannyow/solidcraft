@@ -3013,6 +3013,7 @@ fn origin_rows_at(app: &mut SolveApp, rows: &mut Rows<'_>, depth: usize, acts: &
         if r.clicked {
             if app.dialog.is_some() {
                 if let Some(x) = sel {
+                    // The open dialog takes the pick, so `replaces` is not read on this path.
                     pick_from_browser(app, x, false);
                 }
             } else {

@@ -839,8 +839,10 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot, presenting: bool) -> DocSlot {
     // view windows, where Del would act on them unseen. Its `start_part` stays only while its
     // start still waits for a sketch's rebuild, which resumes when the design is shown again:
     // that is with "Keep work when switching designs" (`keep_work_on_tab_switch`). By default
-    // `take_work` cancels the prepared start, so the rebuild's start never runs and its part
-    // goes; a feature editor's wait ends with the switch either way. A
+    // `take_work` cancels the prepared start and any feature editor's preparation, so the start
+    // never runs and its part goes. With the preference on, a start waiting for a feature
+    // editor's preparation loses its part too: the preparation goes on, and the start runs only
+    // if the design is shown again before it ends, then with no part from its menu. A
     // `presenting` swap, one that draws a design for its view window or makes a view moved back
     // to the main window the shown one, drops nothing: each design keeps its own picks.
     if !presenting {

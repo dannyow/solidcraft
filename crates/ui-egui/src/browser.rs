@@ -1379,7 +1379,12 @@ fn click_select(app: &mut SolveApp, how: Option<&How>, sel: Option<Sel>) {
         if offer_bodies(app, &names, Take::Add) {
             return;
         }
-        let _ = app.run("select.set", json!({ "items": items, "add": matches!(how, Some(How::RangeAdd(_))) }));
+        let add = matches!(how, Some(How::RangeAdd(_)));
+        // A Shift range without Ctrl replaces the selection, as a plain click does.
+        if !add {
+            app.tree.clear_object_picks();
+        }
+        let _ = app.run("select.set", json!({ "items": items, "add": add }));
         return;
     }
     let Some(sel) = sel else { return };
@@ -3455,9 +3460,7 @@ fn canvas_rows(app: &mut SolveApp, rows: &mut Rows<'_>, depth: usize, acts: &mut
                 app.tree.picked_canvases = vec![id];
             } else {
                 if !rows.ui().input(|i| i.modifiers.command || i.modifiers.ctrl) {
-                    app.tree.picked_canvases.clear();
-                    app.tree.picked_components.clear();
-                    app.tree.picked_joints.clear();
+                    app.tree.clear_object_picks();
                     let _ = app.run("select.clear", json!({}));
                 }
                 if selected {
@@ -3674,6 +3677,8 @@ fn pick_from_browser(app: &mut SolveApp, x: Sel) {
         app.dialog = Some(d);
         return;
     }
+    // A construction row replaces the selection, as any plain row click does.
+    app.tree.clear_object_picks();
     let _ = app.run("select.set", json!({ "items": [x] }));
 }
 

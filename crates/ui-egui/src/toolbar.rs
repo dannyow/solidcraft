@@ -3915,7 +3915,8 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
                     app.last_escape = None;
                 } else if app.session.has_selection() || app.session.active_sketch.is_none() {
                     crate::edit_clipboard::drop_cut(app);
-                    app.tree.picked_joints.clear();
+                    // Esc lets go of everything picked, in the Browser as in the view.
+                    app.tree.clear_object_picks();
                     app.viewport.edit_dimensions = None;
                     let _ = app.run("select.clear", json!({}));
                 }

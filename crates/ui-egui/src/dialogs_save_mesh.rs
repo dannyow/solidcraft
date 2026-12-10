@@ -122,9 +122,10 @@ impl SlicerMenu {
         let found = |s: slicers::Slicer| self.detected.iter().find(|d| d.command == s.command).cloned().unwrap_or(s);
         self.custom = paths.iter().filter_map(|p| slicers::custom(p).map(|s| (p.clone(), found(s)))).collect();
         self.names.clear();
-        // Beside another install of the same slicer, an entry with the plain slicer name (every one
-        // the user added, and a found one detection gave no label) gets its version or its folder
-        // (`PrusaSlicer 2.9.7`). A label detection gave (`(Flatpak)`, `(system)`, a version) stays.
+        // Beside another install of the same slicer, an entry with the plain slicer name (one the user
+        // added that is not found, and a found one detection gave no label) gets its version or its
+        // folder (`PrusaSlicer 2.9.7`). A label detection gave (`(Flatpak)`, `(system)`, a version)
+        // stays, on a found install the user also added too.
         // Any two that would still read the same are told apart last.
         let base = |s: &Slicer| match s.target().name {
             "" => s.name.clone(),
@@ -135,7 +136,7 @@ impl SlicerMenu {
             .iter()
             .map(|e| {
                 let others = entries.iter().any(|o| o.key != e.key && base(&o.slicer) == base(&e.slicer));
-                let plain = e.user || e.slicer.name == base(&e.slicer);
+                let plain = (e.user && e.slicer.id == "custom") || e.slicer.name == base(&e.slicer);
                 let name = if plain && others { slicers::added_name(&e.slicer, &base(&e.slicer)) } else { e.slicer.name.clone() };
                 Slicer { name, ..e.slicer.clone() }
             })
@@ -470,8 +471,8 @@ fn preselect_format(k: &mut SaveMesh, entries: &[Entry], remembered: &BTreeMap<S
     let target = entry.map(|e| e.slicer.target());
     // A program the user added that is also found: what was last sent to it as found, until a
     // format is sent under the user's key.
-    let found = entry.filter(|e| e.user && e.slicer.id != "custom").map(|e| [e.slicer.id.as_str(), e.slicer.base_id()]);
-    let last = std::iter::once(k.slicer.as_str()).chain(found.into_iter().flatten()).find_map(|key| remembered.get(key)).map(String::as_str);
+    let found = entry.filter(|e| e.user && e.slicer.id != "custom").map(|e| e.slicer.id.as_str());
+    let last = std::iter::once(k.slicer.as_str()).chain(found).find_map(|key| remembered.get(key)).map(String::as_str);
     k.send_format = first_format(last, target.map_or("3mf", |t| t.default_format), &offered_formats(target));
 }
 
@@ -1352,6 +1353,12 @@ mod tests {
         let mut menu = SlicerMenu { detected: vec![appimage, twin_found.clone()], ..Default::default() };
         menu.set_custom(std::slice::from_ref(&twin));
         assert_eq!(menu.key_for("prusa#gone"), None);
+        // The added twin is the found install, and keeps the label detection gave it.
+        let labels: Vec<(String, String)> = menu.entries().into_iter().map(|e| (e.key, e.label)).collect();
+        assert_eq!(
+            labels,
+            [(twin.clone(), "PrusaSlicer (system)".to_string()), ("prusa#appimage-1f".to_string(), "PrusaSlicer (AppImage)".to_string())]
+        );
         // With only the twin left, it is the one, under the user's key.
         let mut menu = SlicerMenu { detected: vec![twin_found], ..Default::default() };
         menu.set_custom(std::slice::from_ref(&twin));

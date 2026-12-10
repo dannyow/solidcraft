@@ -508,8 +508,9 @@ fn known_by_id(id: &str) -> Option<&'static Target> {
     TARGETS.iter().find(|k| k.id == id.split('#').next().unwrap_or(id))
 }
 
-/// The program that `command` starts, as one string: a Flatpak or `open` command by itself, any
-/// other by where its program really is (found through `PATH`, symlinks followed).
+/// The program that `command` starts, as one string: a Flatpak command by itself, an `open`
+/// command with the application where it really is (a link to a bundle is that bundle), any other
+/// by where its program really is (found through `PATH`, symlinks followed).
 fn install_key(env: &Env, command: &[String]) -> String {
     let Some(first) = command.first() else { return String::new() };
     let program = Path::new(first);
@@ -520,7 +521,8 @@ fn install_key(env: &Env, command: &[String]) -> String {
         return std::iter::once(launcher.as_str()).chain(command[1..].iter().map(String::as_str)).collect::<Vec<_>>().join("\u{0}");
     }
     if first == "open" {
-        return command.join("\u{0}");
+        let real = |a: &String| if Path::new(a).is_absolute() { std::fs::canonicalize(a).map_or_else(|_| a.clone(), |p| s(&p)) } else { a.clone() };
+        return command.iter().map(real).collect::<Vec<_>>().join("\u{0}");
     }
     let at = which(env, program).unwrap_or_else(|| program.to_path_buf());
     s(&std::fs::canonicalize(&at).unwrap_or(at))
@@ -748,10 +750,7 @@ fn mac_apps(env: &Env, add: &mut impl FnMut(Slicer, &Path)) {
         // By name, so which folders are looked into does not change from one run to the next.
         let mut folders: Vec<&PathBuf> = top.iter().filter(folder).collect();
         folders.sort();
-        // A link down there (`Vendor/PrusaSlicer.app` to `/Applications/PrusaSlicer.app`) would list
-        // one install twice: only the bundles that are really there are taken.
-        let real = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink());
-        let nested: Vec<PathBuf> = folders.into_iter().take(MAX_NESTED_FOLDERS).flat_map(|d| entries(d)).filter(real).collect();
+        let nested: Vec<PathBuf> = folders.into_iter().take(MAX_NESTED_FOLDERS).flat_map(|d| entries(d)).collect();
         for app in top.into_iter().chain(nested) {
             let name = file_name(&app);
             let Some(stem) = name.strip_suffix(".app") else { continue };
@@ -1965,19 +1964,38 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A bundle one folder down that is a link to one at the top is the same install, listed once.
+    /// A link to a bundle is the install it leads to: listed once when that bundle is listed too
+    /// (the link one folder down or at the top), and found when it is listed nowhere else.
     #[cfg(unix)]
     #[test]
-    fn a_link_one_folder_down_to_a_listed_bundle_is_not_a_second_install() {
-        let root = scratch("mac-nested-link");
-        let apps = root.join("Applications");
+    fn a_linked_bundle_is_the_install_it_leads_to() {
+        use std::os::unix::fs::symlink;
+        let root = scratch("mac-links");
+        let found = |apps: &Path| -> Vec<(String, String)> {
+            let env = Env { app_dirs: vec![apps.to_path_buf()], ..Env::default() };
+            detect_in(&env).into_iter().map(|f| (f.name, f.command[2].clone())).collect()
+        };
+        let one = |name: &str, app: &Path| vec![(name.to_string(), app.to_str().unwrap().to_string())];
+        // A link one folder down to a bundle at the top.
+        let apps = root.join("down/Applications");
         let app = apps.join("PrusaSlicer.app");
         bundle(&app, "PrusaSlicer PrusaSlicer-2.9.7", "PrusaSlicer-2.9.7");
         std::fs::create_dir_all(apps.join("Vendor")).unwrap();
-        std::os::unix::fs::symlink(&app, apps.join("Vendor/PrusaSlicer.app")).unwrap();
-        let env = Env { app_dirs: vec![apps.clone()], ..Env::default() };
-        let found: Vec<(String, String)> = detect_in(&env).into_iter().map(|f| (f.name, f.command[2].clone())).collect();
-        assert_eq!(found, [("PrusaSlicer".to_string(), app.to_str().unwrap().to_string())]);
+        symlink(&app, apps.join("Vendor/PrusaSlicer.app")).unwrap();
+        assert_eq!(found(&apps), one("PrusaSlicer", &app));
+        // A link at the top to a bundle one folder down: one install, under the path that sorts first.
+        let apps = root.join("up/Applications");
+        let nested = apps.join("Original Prusa Drivers/PrusaSlicer.app");
+        bundle(&nested, "PrusaSlicer PrusaSlicer-2.9.7", "PrusaSlicer-2.9.7");
+        symlink(&nested, apps.join("PrusaSlicer.app")).unwrap();
+        assert_eq!(found(&apps), one("PrusaSlicer", &nested));
+        // A link one folder down to a bundle outside the application folders is that install.
+        let apps = root.join("out/Applications");
+        let outside = root.join("out/Elsewhere/PrusaSlicer.app");
+        bundle(&outside, "PrusaSlicer PrusaSlicer-2.9.7", "PrusaSlicer-2.9.7");
+        std::fs::create_dir_all(apps.join("Vendor")).unwrap();
+        symlink(&outside, apps.join("Vendor/PrusaSlicer.app")).unwrap();
+        assert_eq!(found(&apps), one("PrusaSlicer", &apps.join("Vendor/PrusaSlicer.app")));
         std::fs::remove_dir_all(root).unwrap();
     }
 

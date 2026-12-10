@@ -22,7 +22,10 @@ use serde_json::{Value, json};
 use solidcraft_engine::sketch::{LinearAxis, in_sector, linear_axis};
 use solidcraft_engine::{
     doc::{
-        drawing::{dimension::RoundFace, flat_ref::FlatRef},
+        drawing::{
+            dimension::{ConeSilhouette, RoundFace},
+            flat_ref::FlatRef,
+        },
         ids,
     },
     geom::{Seg2Geom, Vec2Geom},
@@ -265,6 +268,18 @@ fn outline_kind(picks: &[Picked], at: Vec2) -> Option<Value> {
         }
     };
     match picks {
+        // One outline of a cone: the pointer on the side of the stroke its axis is on (towards the
+        // other outline) is the included angle, on the other side this silhouette's against the axis.
+        [one] if one.cone.is_some_and(|cone| !one.towards_axis(&cone, at)) => {
+            let cone = one.cone?;
+            let half = match cone.silhouette {
+                ConeSilhouette::Above => "above",
+                ConeSilhouette::Below => "below",
+                ConeSilhouette::Left => "left",
+                ConeSilhouette::Right => "right",
+            };
+            Some(json!({"cone": {"face": one.edge(), "half": half}}))
+        }
         [one] => match (one.ends, one.on_view()) {
             (Some([a, b]), Shape::Straight([from, to]))
                 if one.round == Some(RoundFace::Cylinder) && cad_geom::sketch::end_passed(from, to, at).is_none() =>
@@ -603,6 +618,7 @@ mod tests {
             outline: None,
             round: None,
             ends: None,
+            cone: None,
         };
         add(&mut app, &view, json!({"length": {"edge": picked.edge()}})).unwrap();
     }
@@ -625,6 +641,7 @@ mod tests {
             outline: None,
             round: None,
             ends: None,
+            cone: None,
         };
         let line = |z: f64| Shape::Straight([Vec2::new(0.0, z), Vec2::new(20.0, z)]);
         for picks in [[pick(bottom, line(0.0)), pick(top, line(10.0))], [pick(rim, Shape::Round(Vec2::new(10.0, 10.0))), pick(bottom, line(0.0))]] {
@@ -668,6 +685,7 @@ mod tests {
             outline: None,
             round: None,
             ends: None,
+            cone: None,
         };
         let line = |z: f64| Shape::Straight([Vec2::new(0.0, z), Vec2::new(20.0, z)]);
 
@@ -720,6 +738,7 @@ mod tests {
                 outline: None,
                 round: None,
                 ends: None,
+                cone: None,
             },
             Picked {
                 body: "Board".into(),
@@ -731,6 +750,7 @@ mod tests {
                 outline: None,
                 round: None,
                 ends: None,
+                cone: None,
             },
         ];
         let _ = occ1;
@@ -774,6 +794,7 @@ mod tests {
             outline: None,
             round: None,
             ends: None,
+            cone: None,
         };
 
         let plate_bottom = edge_on(&app, &|p| p.y.abs() < 1e-6 && p.z.abs() < 1e-6);

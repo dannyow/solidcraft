@@ -4,7 +4,7 @@
 //! ([`Picked::edge`]). One tool is in hand at a time, so they share the one hover.
 use cad_values::{Seg2, Vec2};
 use serde_json::{Value, json};
-use solidcraft_engine::cmd::DrawingOutline;
+use solidcraft_engine::cmd::{DrawingConeOutline, DrawingOutline};
 use solidcraft_engine::{
     doc::drawing::{
         dimension::{EdgePick, RoundFace},
@@ -65,6 +65,11 @@ pub(crate) struct Picked {
     /// the outline's own length runs between their centres. None for an edge, a hover, or a face
     /// without exactly two.
     pub(super) ends: Option<[usize; 2]>,
+    /// For an outline of a cone, which of its silhouettes the stroke is and the cone's axis on
+    /// paper, read once at the click ([`with_outline`]): which side of the stroke the pointer is on
+    /// chooses the included angle or this silhouette's against the axis (the Dimension tool's
+    /// `outline_kind`).
+    pub(super) cone: Option<DrawingConeOutline>,
 }
 
 /// What drew a picked line: an edge of the body, or the outline (silhouette) of its curved face, by
@@ -170,6 +175,16 @@ impl Picked {
         }
     }
 
+    /// Whether `at`, on the view's own axes, is on the side of this outline's stroke that its
+    /// cone's axis is on. The stroke and the axis are on paper, turned with the view, so they are
+    /// turned back first; a turn keeps the side.
+    pub(super) fn towards_axis(&self, cone: &DrawingConeOutline, at: Vec2) -> bool {
+        let Some(seg) = self.stroke.first() else { return true };
+        let (a, b) = (self.turn.back(seg.point_at(0.0)), self.turn.back(seg.point_at(1.0)));
+        let side = |p: Vec2| (b - a).perp().dot(p - a);
+        side(self.turn.back(cone.axis[1])) * side(at) >= 0.0
+    }
+
     pub(crate) fn is_outline(&self) -> bool {
         matches!(self.of, Of::Outline(_))
     }
@@ -232,6 +247,7 @@ pub(super) fn pick(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw:
             outline: None,
             round: None,
             ends: None,
+            cone: None,
         },
     )))
 }
@@ -254,6 +270,7 @@ pub(super) fn pick_with_flat(app: &mut SolveApp, sheet: u64, point: Vec2, band: 
             outline: None,
             round: None,
             ends: None,
+            cone: None,
         };
         (hit.view, picked)
     }))
@@ -267,7 +284,7 @@ pub(super) fn with_outline(app: &SolveApp, view: u64, picked: Picked) -> Picked 
     let Of::Outline(face) = picked.of else { return picked };
     let at = picked.stroke.first().map(|seg| seg.point_at(0.5));
     let read = at.and_then(|at| solidcraft_engine::cmd::drawing_picked_outline(&app.session, view, &picked.body, face, &picked.path, at));
-    Picked { outline: read.and_then(|r| r.outline), round: read.map(|r| r.round), ends: read.and_then(|r| r.ends), ..picked }
+    Picked { outline: read.and_then(|r| r.outline), round: read.map(|r| r.round), ends: read.and_then(|r| r.ends), cone: read.and_then(|r| r.cone), ..picked }
 }
 
 /// Paints a picked edge's stroke, so the picks show.

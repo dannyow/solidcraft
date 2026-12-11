@@ -1039,8 +1039,9 @@ pub(super) fn add_link(
 }
 
 /// [`add_link`], or `None` (nothing added) when `skip_present`, `src` resolves to no wires and
-/// everything it resolves to is linked into the sketch already. A linked curve counts by its
-/// position wherever it came from ([`Sketch::link_geometry_present`]). A point on its own counts
+/// everything it resolves to is linked into the sketch already. A linked line, circle or arc
+/// counts by its position wherever it came from; other curve kinds never count
+/// ([`Sketch::link_geometry_present`]). A point on its own counts
 /// only for Intersect, and only a linked point on its own whose link reads the same reference
 /// ([`Sketch::link_geometry_or_points_present`]): for a pick with a placement, a link whose
 /// placement is that occurrence path and whose source equals the resolved source; for a pick

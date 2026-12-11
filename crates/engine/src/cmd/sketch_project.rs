@@ -1038,8 +1038,14 @@ pub(super) fn add_link(
     add_link_unless_present(s, doc, id, sk, kind, src, placement, false).map(|l| l.unwrap_or_default())
 }
 
-/// [`add_link`], or `None` (nothing added) when `skip_present` and everything `src` resolves to
-/// is linked into the sketch already.
+/// [`add_link`], or `None` (nothing added) when `skip_present`, `src` resolves to no wires and
+/// everything it resolves to is linked into the sketch already. A linked curve counts by its
+/// position wherever it came from ([`Sketch::link_geometry_present`]). A point on its own counts
+/// only for Intersect, and only a linked point on its own whose link reads the same reference
+/// ([`Sketch::link_geometry_or_points_present`]): for a pick with a placement, a link whose
+/// placement is that occurrence path and whose source equals the resolved source; for a pick
+/// with no placement, any link when the resolved source names no body, else a link on the same
+/// bodies.
 fn add_link_unless_present(
     s: &Session,
     doc: &Document,
@@ -1053,11 +1059,12 @@ fn add_link_unless_present(
     if let Some(placement) = placement {
         let new = resolve_new_placed(s, doc, id, kind, &src, &placement)?;
         let r = new.resolved;
-        let present = match kind {
+        // Scanned only when the guard needs it: without `skip_present` (Include, `add_link`) it is wasted.
+        let present = || match kind {
             LinkKind::Intersect => sk.link_geometry_or_points_present(&r.geom, &r.source, Some(placement.source.as_slice())),
             _ => sk.link_geometry_present(&r.geom),
         };
-        if skip_present && r.wires.is_empty() && present {
+        if skip_present && r.wires.is_empty() && present() {
             return Ok(None);
         }
         let link = sk.add_link_with_wires(kind, r.source, &r.geom, &r.wires)?;

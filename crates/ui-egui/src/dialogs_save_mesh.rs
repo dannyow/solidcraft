@@ -1957,11 +1957,12 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Picking again under Custom… a path the user added keeps the row where it was: under the path
-    /// added earliest, which a 25th program never pushes out while another path of its install stays.
+    /// A program picked again under Custom… goes to the top of the list, except the path a found
+    /// install's row is listed under while another path of it is listed: that one stays, so the
+    /// row keeps its key, and a 25th program never pushes it out.
     #[cfg(unix)]
     #[test]
-    fn picking_an_added_path_again_keeps_its_row() {
+    fn a_picked_again_program_goes_to_the_top_unless_a_row_is_listed_under_it() {
         let root = std::env::temp_dir().join(format!("solidcraft-slicer-menu-pick-again-{}", std::process::id()));
         let (program, found) = twin_parts(&root);
         let prusa = program("opt/prusa/prusa-slicer");

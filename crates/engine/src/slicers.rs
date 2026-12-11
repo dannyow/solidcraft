@@ -2207,6 +2207,11 @@ mod tests {
         assert_eq!(sent("AppRun"), Some(("chitubox".into(), found[1].command.clone())));
         assert_eq!(sent("Slicer"), Some(("orca".into(), found[0].command.clone())));
         assert_eq!(found_install(&found, &custom(&link).unwrap()), Some(0));
+        // A link of another name to the found program's file itself is that program.
+        let mine = root.join("bin/my-chitubox");
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&apprun, &mine).unwrap();
+        assert_eq!(found_install(&found, &custom(mine.to_str().unwrap()).unwrap()), Some(1));
         // Two links of different names to one launcher (`/snap/bin/<app>` to `/usr/bin/snap`) start
         // two programs: the added one is not the found one, by its name or by itself.
         let launcher = root.join("usr/bin/snap");

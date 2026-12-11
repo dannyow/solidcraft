@@ -245,18 +245,20 @@ impl SlicerMenu {
         twin.and_then(|id| self.key_for(&id)).or_else(|| self.entries().first().map(|e| e.key.clone()))
     }
 
-    /// Add `path` to the user's `paths` (newest first). A path already listed stays where it is, so
-    /// the row it speaks for keeps its key; over [`MAX_CUSTOM`] the oldest path goes that no row is
-    /// listed under while another path of its install stays.
+    /// Add `path` at the top of the user's `paths` (newest first), or move it there when it is
+    /// listed. A path a found install's row is listed under while another path of that install is
+    /// listed stays where it is, so the row keeps its key. Over [`MAX_CUSTOM`] the oldest path goes
+    /// that no such row is listed under.
     fn add_path(&mut self, paths: &mut Vec<String>, path: &str) {
-        if paths.iter().any(|p| p == path) {
-            return self.set_custom(paths);
-        }
-        paths.insert(0, path.to_string());
+        let speaks = |menu: &Self, p: &str| menu.twins.iter().any(|(q, id)| q != p && menu.speaker(id).is_some_and(|s| s == p));
         self.set_custom(paths);
+        if !speaks(self, path) {
+            paths.retain(|p| p != path);
+            paths.insert(0, path.to_string());
+            self.set_custom(paths);
+        }
         while paths.len() > MAX_CUSTOM {
-            let speaks = |p: &String| self.twins.iter().any(|(q, id)| q != p && self.speaker(id) == Some(p));
-            let Some(i) = paths.iter().rposition(|p| !speaks(p)) else { break };
+            let Some(i) = paths.iter().rposition(|p| !speaks(self, p)) else { break };
             paths.remove(i);
         }
         self.set_custom(paths);
@@ -1989,6 +1991,17 @@ mod tests {
         assert_eq!((list.first(), list.last()), (Some(&newest), Some(&prusa)));
         assert!(!list.contains(&others[MAX_CUSTOM - 3]), "{list:?}");
         assert_eq!(app.slicer_menu.key_for(&link).as_deref(), Some(prusa.as_str()));
+        // A program that is not found goes to the top again when it is picked, and a full list
+        // loses nothing for it.
+        let other = program("opt/older/older-slicer");
+        let full: Vec<String> =
+            std::iter::once(link.clone()).chain(others[..MAX_CUSTOM - 3].iter().cloned()).chain([other.clone(), prusa.clone()]).collect();
+        app.preferences.custom_slicers = full.clone();
+        app.slicer_menu.picked = Some(other.clone());
+        prepare_menu(&mut app, &mut k);
+        let want: Vec<String> = std::iter::once(other.clone()).chain(full.iter().filter(|p| **p != other).cloned()).collect();
+        assert_eq!(app.preferences.custom_slicers, want);
+        assert_eq!(k.slicer, other);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

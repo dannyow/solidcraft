@@ -978,21 +978,38 @@ pub fn detect_for(kind: TargetKind) -> Vec<Slicer> {
 
 /// Which of the `detected` slicers a program the user added is, by detection's own rule (an
 /// application bundle and a link to it are one install, and so are a program and a desktop entry
-/// that starts it with arguments). The Send to Slicer list and a send both decide it here. A found
-/// program reached through a link of another name is not the added program: one launcher starts
-/// every Snap application, by the name of the link it is reached through (`/snap/bin/<app>`).
+/// that starts it with arguments). The Send to Slicer list and a send both decide it here, by
+/// [`one_program`] for two programs that are one file.
 pub fn found_install(detected: &[Slicer], added: &Slicer) -> Option<usize> {
     let env = Env::current();
     let key = install_key(&env, &added.command);
-    let called = |c: &[String]| c.first().filter(|first| *first != "open").map(|first| file_name(Path::new(first)));
-    detected.iter().position(|d| install_key(&env, &d.command) == key && called(&d.command) == called(&added.command))
+    let program =
+        |c: &[String]| c.first().filter(|first| *first != "open").map(|first| which(&env, Path::new(first)).unwrap_or_else(|| first.into()));
+    detected.iter().position(|d| {
+        install_key(&env, &d.command) == key
+            && match (program(&d.command), program(&added.command)) {
+                (Some(a), Some(b)) => one_program(&a, &b),
+                _ => true,
+            }
+    })
 }
 
-/// Whether `spec` names the program that `command` starts: the same text, or the same file.
+/// Whether two paths to one file start one program. A launcher that serves several programs
+/// starts the one named by the link it is reached through (every `/snap/bin/<app>` is a link to
+/// `/usr/bin/snap`), so two links of different names are two programs; a link to the file itself,
+/// whatever its name, starts that file.
+fn one_program(a: &Path, b: &Path) -> bool {
+    let link = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
+    file_name(a) == file_name(b) || !link(a) || !link(b)
+}
+
+/// Whether `spec` names the program that `command` starts: the same text, or the same file started
+/// as one program ([`one_program`]).
 fn same_program(command: &str, spec: &str) -> bool {
     command == spec
         || (Path::new(spec).is_absolute()
-            && std::fs::canonicalize(command).ok().is_some_and(|c| std::fs::canonicalize(spec).ok().is_some_and(|s| c == s)))
+            && std::fs::canonicalize(command).ok().is_some_and(|c| std::fs::canonicalize(spec).ok().is_some_and(|s| c == s))
+            && one_program(Path::new(command), Path::new(spec)))
 }
 
 fn resolve_in(detected: Vec<Slicer>, chosen: &[String], spec: &str) -> Option<Slicer> {
@@ -2203,8 +2220,10 @@ mod tests {
         let meshlab = meshlab.to_str().unwrap().to_string();
         let snap = vec![entry("prusa", "PrusaSlicer", vec![prusa.to_str().unwrap().into()])];
         assert_eq!(found_install(&snap, &custom(&meshlab).unwrap()), None);
-        let sent = resolve_in(snap, std::slice::from_ref(&meshlab), "Meshlab").map(|s| (s.id, s.command));
-        assert_eq!(sent, Some(("custom".into(), vec![meshlab])));
+        for spec in ["Meshlab", meshlab.as_str()] {
+            let sent = resolve_in(snap.clone(), std::slice::from_ref(&meshlab), spec).map(|s| (s.id, s.command));
+            assert_eq!(sent, Some(("custom".into(), vec![meshlab.clone()])), "sent by {spec}");
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

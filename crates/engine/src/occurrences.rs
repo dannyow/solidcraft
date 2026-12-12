@@ -1560,13 +1560,19 @@ impl Session {
             .collect()
     }
 
+    /// Drops occurrence `id`'s pending move, and with it an exploded view's record of it
+    /// ([`Session::exploded`]): a move made later is the user's own, even one that lands where
+    /// the view would show the part (#31065).
     pub(crate) fn clear_pending_move(&mut self, id: u64) {
         self.pending_moves.remove(&id);
+        self.exploded.remove(&id);
         self.pending_move_records.retain(|r| r.occurrence != id);
     }
 
+    /// Drops every pending move, and a shown exploded view's record of them with it.
     pub(crate) fn clear_pending_moves(&mut self) {
         self.pending_moves.clear();
+        self.exploded.clear();
         self.pending_move_records.clear();
     }
 

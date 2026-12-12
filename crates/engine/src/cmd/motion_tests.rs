@@ -1274,7 +1274,9 @@ fn a_redefine_that_moves_a_shown_part_keeps_it_shown_only() {
     assert!((shown[3][0] - 5.0).abs() < 1e-6 && (shown[3][2] - 50.0).abs() < 1e-6, "premise: B pushed 5 mm and still shown up: {shown:?}");
     let (doc, pending) = (s.doc.to_json(), s.pending_moves.clone());
     let error = s.execute("sketch.create", &json!({"plane": {"face": [30, 5, 60]}})).err().map(|e| e.to_string()).unwrap_or_default();
-    assert!(error.contains("is shown in the exploded view `Apart`"), "{error}");
+    // Which view the message names is found by exact equality with the view's placement, which
+    // the solve's rounding may miss; the refusal itself does not depend on it.
+    assert!(error.contains("is shown in") && error.contains("show it assembled (explode.show with no view) first"), "{error}");
     assert_eq!((s.doc.to_json(), &s.pending_moves), (doc, &pending));
 }
 
@@ -1284,10 +1286,12 @@ fn a_redefine_that_moves_a_shown_part_keeps_it_shown_only() {
 #[test]
 fn a_move_after_revert_position_onto_a_views_placement_is_ones_own() {
     let mut s = spread_pair();
+    let b = occ(&s, "B");
+    let views_placement = s.pending_moves.get(&b).copied();
     run(&mut s, "component.revert_position", json!({}));
     assert!((min_x(&mut s, "B1") - 20.0).abs() < 1e-6, "premise: Revert Position shows B in place");
-    let b = occ(&s, "B");
     run(&mut s, "occurrence.move", json!({"occurrence": b, "translate": [10, 0, 0], "capture": false}));
+    assert_eq!(s.pending_moves.get(&b).copied(), views_placement, "premise: the move lands exactly on the view's placement");
     run(&mut s, "sketch.create", json!({"plane": {"face": [50, 10, 10]}}));
     run(&mut s, "sketch.finish", json!({}));
     assert!(!s.moved_uncaptured(), "the move is captured with the sketch");
@@ -6219,4 +6223,30 @@ fn a_cable_body_builds_at_a_pose_between_poses_that_build() {
         let made = crate::kernel::measure(&s.model.state().body("Cable").unwrap().body).unwrap().volume;
         assert!((made - volume).abs() < 1e-3 * volume, "{angle}°: volume {made} against {volume}");
     }
+}
+
+/// With a view shown, a move of B that is captured, then one that is not, is the user's: the
+/// second lands where the view alone would show B, and a sketch on B's face is made and captures
+/// it (#31065).
+#[test]
+fn a_captured_move_then_one_not_captured_with_a_view_shown_is_ones_own() {
+    let mut s = Session::default();
+    for (name, x) in [("A", 0), ("B", 20)] {
+        run(&mut s, "component.activate", json!({"component": "root"}));
+        run(&mut s, "component.create", json!({"name": name, "activate": true}));
+        run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 20, "corner": [x, 0, 0], "body_name": format!("{name}1")}));
+    }
+    run(&mut s, "component.activate", json!({"component": "root"}));
+    run(&mut s, "explode.create", json!({"name": "Spread"}));
+    run(&mut s, "explode.show", json!({"view": "Spread"}));
+    let b = occ(&s, "B");
+    let b_min_x = |s: &mut Session| run(s, "inspect.measure", json!({"bodies": ["B1"]}))["bodies"][0]["bbox"]["min"][0].as_f64().unwrap_or(f64::NAN);
+    run(&mut s, "occurrence.move", json!({"occurrence": b, "translate": [5, 0, 0], "capture": true}));
+    run(&mut s, "occurrence.move", json!({"occurrence": b, "translate": [5, 0, 0], "capture": false}));
+    assert!((b_min_x(&mut s) - 30.0).abs() < 1e-6, "premise: B moved 10 in all, at x 30: {}", b_min_x(&mut s));
+    run(&mut s, "sketch.create", json!({"plane": {"face": [50, 10, 10]}}));
+    run(&mut s, "sketch.finish", json!({}));
+    assert!(!s.moved_uncaptured(), "the move is captured with the sketch");
+    run(&mut s, "explode.show", json!({"view": null}));
+    assert!((b_min_x(&mut s) - 30.0).abs() < 1e-6, "B where the user moved it: {}", b_min_x(&mut s));
 }

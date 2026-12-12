@@ -5504,24 +5504,43 @@ fn an_outer_pattern_of_a_plate_pattern_and_its_combine_still_says_the_cut_misses
 /// copies over 270 deg about the post's axis with copy 4 skipped are three over 180 deg. Before,
 /// the skip failed with "unknown body `Bar`, a tool of SlotCut" without Keep Tools, and with it
 /// each copy of the post stayed uncut.
+///
+/// The volumes, derived: the post is P = pi 44² 120, the bar B = 40 x 6 x 40, and the slot S is
+/// the bar's part inside the post, 40 x (the area of |y| <= 3, 40 <= x <= sqrt(44² - y²)) =
+/// 40 (3 sqrt(1927) + 1936 asin(3/44) - 240). The pattern copies the bar too, and a copy of the
+/// cut does not use up that copy of the bar. Up Z with join off: two slotted posts and the copied
+/// bar, 2 (P - S) + B in three bodies; with join on the copied bar joins its post and fills its
+/// slot, 2 P + B - 2 S in two. About the post's axis the posts coincide: join off gives three
+/// slotted posts and two copied bars, 3 (P - S) + 2 B in five bodies; join on one post with the
+/// two bars standing out of it, P + 2 (B - S), in one. A kept bar is a body of its own with join
+/// off, adding B; with join on it joins the original post: up Z it fills that post's slot, adding
+/// B, and about the axis, where the coincident posts are already solid there, it adds B - S.
 #[test]
 fn a_skipped_copy_of_a_slotted_post_pattern_gives_the_pattern_without_that_copy() {
     let axis = json!({"origin": [0, 0, 0], "dir": [0, 0, 1]});
+    let (post, bar) = (PI * 44.0 * 44.0 * 120.0, 9600.0);
+    let slot = 40.0 * (3.0 * 1927.0_f64.sqrt() + 1936.0 * (3.0_f64 / 44.0).det_asin() - 240.0);
+    // (what, pattern, skipped, without the skipped copy, (volume, bodies, a kept bar's volume) with
+    // join off, with join on)
     let pairs = [
         (
             "up Z, skip 2 of 3",
             "solid.pattern.rectangular",
             json!({"dir1": [0, 0, 1], "count1": 3, "spacing1": 130, "skip": [2]}),
             json!({"dir1": [0, 0, 1], "count1": 2, "spacing1": 260}),
+            (2.0 * (post - slot) + bar, 3, bar),
+            (2.0 * post + bar - 2.0 * slot, 2, bar),
         ),
         (
             "circular, skip 4 of 4",
             "solid.pattern.circular",
             json!({"axis": axis, "count": 4, "angle": "270 deg", "skip": [4]}),
             json!({"axis": axis, "count": 3, "angle": "180 deg"}),
+            (3.0 * (post - slot) + 2.0 * bar, 5, bar),
+            (post + 2.0 * (bar - slot), 1, bar - slot),
         ),
     ];
-    for (what, command, skipped, without) in pairs {
+    for (what, command, skipped, without, apart, joined) in pairs {
         for keep_tools in [false, true] {
             for join in [false, true] {
                 let what = format!("{what}, keep_tools {keep_tools}, join {join}");
@@ -5549,6 +5568,10 @@ fn a_skipped_copy_of_a_slotted_post_pattern_gives_the_pattern_without_that_copy(
                 let (got, want) = (built(&skipped), built(&without));
                 assert!(rel(got.0, want.0) < 1e-6, "{what}: {} vs {}", got.0, want.0);
                 assert_eq!(got.1, want.1, "{what}");
+                let (volume, bodies, kept) = if join { joined } else { apart };
+                let (volume, bodies) = if keep_tools { (volume + kept, bodies + usize::from(!join)) } else { (volume, bodies) };
+                assert!(rel(got.0, volume) < 1e-6, "{what}: {} vs {volume}", got.0);
+                assert_eq!(got.1, bodies, "{what}");
             }
         }
     }

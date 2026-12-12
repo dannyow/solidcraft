@@ -786,6 +786,9 @@ pub struct Snapshot {
     /// Explicitly owned sheet edit, independent of the model sketch being edited.
     pub active_sheet_sketch: Option<Arc<SheetSketchEdit>>,
     pub pending_moves: std::collections::BTreeMap<u64, solidcraft_doc::Mat>,
+    /// The exploded view's placements among `pending_moves` then ([`Session::exploded`]), so a
+    /// step brings a shown view back as shown, never as moves to capture (#31065).
+    pub(crate) exploded: std::collections::BTreeMap<u64, solidcraft_doc::Mat>,
     pub(crate) pending_move_records: Vec<PendingMoveRecord>,
     pub(crate) pending_joint_bases: std::collections::BTreeMap<u64, (Vec<f64>, Vec<Option<String>>)>,
     pub(crate) last_capture_state:
@@ -820,6 +823,7 @@ impl Snapshot {
             sketch_entry: s.sketch_entry.clone(),
             active_sheet_sketch: s.active_sheet_sketch.clone(),
             pending_moves: s.pending_moves.clone(),
+            exploded: s.exploded.clone(),
             pending_move_records: s.pending_move_records.clone(),
             pending_joint_bases: s.pending_joint_bases.clone(),
             last_capture_state: s.last_capture_state.clone(),
@@ -842,6 +846,7 @@ impl Snapshot {
             sketch_entry: None,
             active_sheet_sketch: None,
             pending_moves: Default::default(),
+            exploded: Default::default(),
             pending_move_records: Vec::new(),
             pending_joint_bases: Default::default(),
             last_capture_state: None,
@@ -865,6 +870,7 @@ impl Snapshot {
             sketch_entry: self.sketch_entry.clone(),
             active_sheet_sketch: self.active_sheet_sketch.clone(),
             pending_moves: self.pending_moves.clone(),
+            exploded: self.exploded.clone(),
             pending_move_records: self.pending_move_records.clone(),
             pending_joint_bases: self.pending_joint_bases.clone(),
             last_capture_state: self.last_capture_state.clone(),
@@ -5648,6 +5654,7 @@ impl Session {
                     self.doc = before.doc;
                     self.active_sketch = before.active_sketch;
                     self.pending_moves = before.pending_moves;
+                    self.exploded = before.exploded;
                     self.pending_move_records = before.pending_move_records;
                     self.pending_joint_bases = before.pending_joint_bases;
                     self.last_capture_state = before.last_capture_state;

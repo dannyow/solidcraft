@@ -1191,17 +1191,17 @@ fn other_face_picks_on_an_exploded_part_are_refused() {
     assert_eq!(s.doc.to_json(), doc);
 }
 
-/// A view brought back by Undo (show Spread, an edit, show assembled, Undo) has its placements
-/// pending again while `Session::exploded` is empty. They are still the view's: a sketch on B's
-/// face is refused, the backstop (`capture_positions`, with B active) writes nothing, and B is back
+/// A view brought back by Undo (show Spread, an edit, show assembled, Undo) is shown again as the
+/// view, `Session::exploded` included: a sketch on B's face is refused, the backstop (`capture_positions`, with B active) writes nothing, and B is back
 /// at x 20 once assembled (#31065).
 #[test]
 fn a_sketch_on_a_view_brought_back_by_undo_is_refused() {
-    let mut s = spread_pair();
-    run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [0, 40, 0], "body_name": "Extra"}));
-    run(&mut s, "explode.show", json!({"view": null}));
+    let mut s = spread_pair_back_by_undo();
+    assert_eq!(s.exploded, s.pending_moves, "Undo gives the view back as shown");
+    run(&mut s, "edit.redo", json!({}));
+    assert!(s.pending_moves.is_empty() && s.exploded.is_empty(), "Redo shows it assembled again");
     run(&mut s, "edit.undo", json!({}));
-    assert!(s.exploded.is_empty() && (min_x(&mut s, "B1") - 30.0).abs() < 1e-6, "premise: Undo shows Spread again");
+    assert!(!s.exploded.is_empty() && s.exploded == s.pending_moves, "and Undo the view again");
     refused_as_exploded(&mut s, "sketch.create", json!({"plane": {"face": [50, 10, 10]}}), "B");
 
     run(&mut s, "component.activate", json!({"component": "B"}));
@@ -1214,6 +1214,64 @@ fn a_sketch_on_a_view_brought_back_by_undo_is_refused() {
 
     run(&mut s, "explode.show", json!({"view": null}));
     assert!((min_x(&mut s, "B1") - 20.0).abs() < 1e-6, "B back with A: {}", min_x(&mut s, "B1"));
+}
+
+/// The spread pair after BB's steps on #31066: Spread shown, an edit, shown assembled, Undo.
+/// Undo gives the shown view back as it was, `Session::exploded` included.
+fn spread_pair_back_by_undo() -> Session {
+    let mut s = spread_pair();
+    run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [0, 40, 0], "body_name": "Extra"}));
+    run(&mut s, "explode.show", json!({"view": null}));
+    run(&mut s, "edit.undo", json!({}));
+    assert!((min_x(&mut s, "B1") - 30.0).abs() < 1e-6, "premise: Undo shows Spread again");
+    s
+}
+
+/// After Undo has given the view back, a move of the user's own and then Capture Position, as
+/// the refusal advises, captures that move only: the view's placements stay display only, so A
+/// is at x 0 and B at x 20, y 5 once assembled (#31065).
+#[test]
+fn capture_position_after_undo_gives_a_view_back_keeps_only_ones_own_move() {
+    let mut s = spread_pair_back_by_undo();
+    let b = occ(&s, "B");
+    run(&mut s, "occurrence.move", json!({"occurrence": b, "translate": [0, 5, 0], "capture": false}));
+    let error = s.execute("sketch.create", &json!({"plane": {"face": [-10, 10, 10]}})).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(error.contains("Capture Position (component.capture_position) first"), "{error}");
+    run(&mut s, "component.capture_position", json!({}));
+    run(&mut s, "explode.show", json!({"view": null}));
+    assert!(min_x(&mut s, "A1").abs() < 1e-6, "the view's placement of A is not captured: {}", min_x(&mut s, "A1"));
+    let min = run(&mut s, "inspect.measure", json!({"bodies": ["B1"]}))["bodies"][0]["bbox"]["min"].clone();
+    let (x, y) = (min[0].as_f64().unwrap_or(f64::NAN), min[1].as_f64().unwrap_or(f64::NAN));
+    assert!((x - 20.0).abs() < 1e-6 && (y - 5.0).abs() < 1e-6, "B's own move is captured, nothing of the view's: x {x}, y {y}");
+}
+
+/// After Undo has given the view back, a move of B's own starts where the design has B, as with
+/// the view shown by `explode.show`: a sketch on B's face then captures that move alone (#31065).
+#[test]
+fn a_move_after_undo_gives_a_view_back_starts_where_the_design_has_the_part() {
+    let mut s = spread_pair_back_by_undo();
+    let b = occ(&s, "B");
+    run(&mut s, "occurrence.move", json!({"occurrence": b, "translate": [0, 5, 0], "capture": false}));
+    run(&mut s, "sketch.create", json!({"plane": {"face": [40, 15, 10]}}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "explode.show", json!({"view": null}));
+    let min = run(&mut s, "inspect.measure", json!({"bodies": ["B1"]}))["bodies"][0]["bbox"]["min"].clone();
+    let (x, y) = (min[0].as_f64().unwrap_or(f64::NAN), min[1].as_f64().unwrap_or(f64::NAN));
+    assert!((x - 20.0).abs() < 1e-6 && (y - 5.0).abs() < 1e-6, "B's own move is captured, nothing of the view's: x {x}, y {y}");
+}
+
+/// With no view shown, a move of the user's own that puts B exactly where a stored view would is
+/// the user's move: a sketch on B's face is made and the move captured (#31065).
+#[test]
+fn a_move_that_matches_a_hidden_views_placement_is_ones_own() {
+    let mut s = spread_pair();
+    run(&mut s, "explode.show", json!({"view": null}));
+    let b = occ(&s, "B");
+    run(&mut s, "occurrence.move", json!({"occurrence": b, "translate": [10, 0, 0], "capture": false}));
+    run(&mut s, "sketch.create", json!({"plane": {"face": [50, 10, 10]}}));
+    run(&mut s, "sketch.finish", json!({}));
+    assert!(!s.moved_uncaptured(), "the move is captured with the sketch");
+    assert!((min_x(&mut s, "B1") - 30.0).abs() < 1e-6, "B where the user moved it: {}", min_x(&mut s, "B1"));
 }
 
 /// A move of B's own that is not captured yet is still captured with the attachment, as without

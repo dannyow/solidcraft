@@ -2157,6 +2157,8 @@ fn finish_edit_history(s: &mut Session, entry: &SketchEntry, marker: Option<usiz
             sketch_entry: None,
             active_sheet_sketch: s.active_sheet_sketch.clone(),
             pending_moves: entry.pending_moves.clone(),
+            // The view shown then, as far as it is still shown: its entries the edit left alone.
+            exploded: s.exploded.iter().filter(|(id, m)| entry.pending_moves.get(id) == Some(*m)).map(|(id, m)| (*id, *m)).collect(),
             pending_move_records: entry.pending_move_records.clone(),
             pending_joint_bases: entry.pending_joint_bases.clone(),
             last_capture_state: entry.last_capture_state.clone(),

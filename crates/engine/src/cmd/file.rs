@@ -8325,7 +8325,7 @@ Shape { geometry Box { size 2 2 2 } }",
         s.execute("solid.box", &json!({"corner": [0, 40, 0], "length": 5, "width": 5, "height": 5, "body_name": "Extra"})).unwrap();
         s.execute("explode.show", &json!({})).unwrap();
         s.execute("edit.undo", &json!({})).unwrap();
-        assert!(s.exploded.is_empty() && !s.pending_moves.is_empty(), "Undo shows the view's placements again");
+        assert!(!s.pending_moves.is_empty() && s.exploded == s.pending_moves, "Undo shows the view again, as the view");
         assert!(s.model.state().bodies.iter().all(|b| b.name != "Extra"), "the edit is undone");
         assert_a_shown_view_saves_the_assembled_cache(&mut s, "undo");
     }

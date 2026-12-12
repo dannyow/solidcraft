@@ -371,11 +371,9 @@ pub(in crate::cmd) fn anchor_mut(mut plane: &mut PlaneRef) -> Option<&mut solidc
 }
 
 /// Occurrence `id`'s entry of `pending_moves` is an exploded view's placement, not a move of the
-/// user's own: the one `explode.show` put there ([`Session::uncaptured_moves`]), or the placement
-/// one of the design's exploded views gives it. Undo brings a view's placements back without
-/// `Session::exploded` (#31065).
+/// user's own: still the one `explode.show` put there ([`Session::uncaptured_moves`]).
 fn view_entry(s: &Session, id: u64) -> bool {
-    s.pending_moves.get(&id).is_some_and(|m| s.exploded.get(&id) == Some(m)) || crate::cmd::motion::exploded_view_placing(s, id).is_some()
+    s.pending_moves.get(&id).is_some_and(|m| s.exploded.get(&id) == Some(m))
 }
 
 /// Occurrence `id` is shown by an exploded view elsewhere than the design places it: its entry of
@@ -413,7 +411,7 @@ fn refuse_exploded<'a>(s: &Session, ids: impl IntoIterator<Item = &'a u64>, cmd:
         .map_or_else(|| "an exploded view".to_string(), |v| format!("the exploded view `{}`", v.name));
     // Showing the design assembled drops every move not captured yet, so a move of the user's own
     // is captured first, as `shown_as_placed` asks.
-    let advice = if s.pending_moves.keys().all(|id| view_entry(s, *id)) {
+    let advice = if s.uncaptured_moves().is_empty() {
         "show it assembled (explode.show with no view) first"
     } else {
         "Capture Position (component.capture_position) first to keep the moves made since, then show it assembled (explode.show with no view)"

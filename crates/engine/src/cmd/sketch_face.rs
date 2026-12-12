@@ -321,7 +321,7 @@ fn capture_impl(
         {
             // An exploded view's entry that got this far moves nothing (a zero move): no position
             // to capture, and Capture Position would not take it.
-            if path.iter().any(|id| s.pending_moves.get(id).is_some_and(|m| s.exploded.get(id) != Some(m)) && !author_path.contains(id)) {
+            if path.iter().any(|id| s.pending_moves.contains_key(id) && !view_entry(s, *id) && !author_path.contains(id)) {
                 return Err(bad(cmd, "capture the source occurrence position before generating a legacy face profile across components"));
             }
             None
@@ -370,14 +370,21 @@ pub(in crate::cmd) fn anchor_mut(mut plane: &mut PlaneRef) -> Option<&mut solidc
     }
 }
 
+/// Occurrence `id`'s entry of `pending_moves` is an exploded view's placement, not a move of the
+/// user's own: the one `explode.show` put there ([`Session::uncaptured_moves`]), or the placement
+/// one of the design's exploded views gives it. Undo brings a view's placements back without
+/// `Session::exploded` (#31065).
+fn view_entry(s: &Session, id: u64) -> bool {
+    s.pending_moves.get(&id).is_some_and(|m| s.exploded.get(&id) == Some(m)) || crate::cmd::motion::exploded_view_placing(s, id).is_some()
+}
+
 /// Occurrence `id` is shown by an exploded view elsewhere than the design places it: its entry of
-/// `pending_moves` is still the view's ([`Session::uncaptured_moves`]) and differs from the
-/// design's placement. A part the view lists with no move (the middle of an automatic view, a
-/// zero move) stands where the design has it.
+/// `pending_moves` is the view's ([`view_entry`]) and differs from the design's placement. A part
+/// the view lists with no move (the middle of an automatic view, a zero move) stands where the
+/// design has it.
 fn shown_only(s: &Session, id: u64) -> bool {
-    s.pending_moves
-        .get(&id)
-        .is_some_and(|m| s.exploded.get(&id) == Some(m) && s.doc.occurrences.iter().find(|o| o.id == id).is_none_or(|o| !same_place(&o.transform, m)))
+    view_entry(s, id)
+        && s.pending_moves.get(&id).is_some_and(|m| s.doc.occurrences.iter().find(|o| o.id == id).is_none_or(|o| !same_place(&o.transform, m)))
 }
 
 /// Two placements are the same place within the model's tolerances: the translations within
@@ -406,7 +413,7 @@ fn refuse_exploded<'a>(s: &Session, ids: impl IntoIterator<Item = &'a u64>, cmd:
         .map_or_else(|| "an exploded view".to_string(), |v| format!("the exploded view `{}`", v.name));
     // Showing the design assembled drops every move not captured yet, so a move of the user's own
     // is captured first, as `shown_as_placed` asks.
-    let advice = if s.uncaptured_moves().is_empty() {
+    let advice = if s.pending_moves.keys().all(|id| view_entry(s, *id)) {
         "show it assembled (explode.show with no view) first"
     } else {
         "Capture Position (component.capture_position) first to keep the moves made since, then show it assembled (explode.show with no view)"
@@ -428,10 +435,8 @@ pub(in crate::cmd) fn capture_positions(s: &mut Session, plane: &PlaneRef) -> Re
     refuse_exploded(s, &involved, "sketch attachment")?;
     // A view's entry that gets this far moves nothing (a zero move, with its rounding residue): it
     // is left to the view, never written into the design.
-    let changes: Vec<_> = involved
-        .into_iter()
-        .filter_map(|id| s.pending_moves.get(&id).filter(|matrix| s.exploded.get(&id) != Some(*matrix)).copied().map(|matrix| (id, matrix)))
-        .collect();
+    let changes: Vec<_> =
+        involved.into_iter().filter(|id| !view_entry(s, *id)).filter_map(|id| s.pending_moves.get(&id).copied().map(|matrix| (id, matrix))).collect();
     for (id, matrix) in &changes {
         let occurrence = s
             .doc_mut()

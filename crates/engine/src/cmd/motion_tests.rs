@@ -1191,6 +1191,31 @@ fn other_face_picks_on_an_exploded_part_are_refused() {
     assert_eq!(s.doc.to_json(), doc);
 }
 
+/// A view brought back by Undo (show Spread, an edit, show assembled, Undo) has its placements
+/// pending again while `Session::exploded` is empty. They are still the view's: a sketch on B's
+/// face is refused, the backstop (`capture_positions`, with B active) writes nothing, and B is back
+/// at x 20 once assembled (#31065).
+#[test]
+fn a_sketch_on_a_view_brought_back_by_undo_is_refused() {
+    let mut s = spread_pair();
+    run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [0, 40, 0], "body_name": "Extra"}));
+    run(&mut s, "explode.show", json!({"view": null}));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.exploded.is_empty() && (min_x(&mut s, "B1") - 30.0).abs() < 1e-6, "premise: Undo shows Spread again");
+    refused_as_exploded(&mut s, "sketch.create", json!({"plane": {"face": [50, 10, 10]}}), "B");
+
+    run(&mut s, "component.activate", json!({"component": "B"}));
+    let (doc, pending) = (s.doc.to_json(), s.pending_moves.clone());
+    let xy = solidcraft_doc::PlaneRef::Origin { name: "XY".into() };
+    let error = crate::cmd::sketch::face::capture_positions(&mut s, &xy).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(error.contains("is shown in the exploded view `Spread`"), "{error}");
+    assert_eq!((s.doc.to_json(), &s.pending_moves), (doc, &pending), "nothing written");
+    run(&mut s, "component.activate", json!({"component": "root"}));
+
+    run(&mut s, "explode.show", json!({"view": null}));
+    assert!((min_x(&mut s, "B1") - 20.0).abs() < 1e-6, "B back with A: {}", min_x(&mut s, "B1"));
+}
+
 /// A move of B's own that is not captured yet is still captured with the attachment, as without
 /// a view: a move made while the view is shown replaces the view's placement of B, so B is no
 /// longer where the view alone shows it (B is at y 5, x 20..40) (#31065).

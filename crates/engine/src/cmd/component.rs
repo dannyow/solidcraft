@@ -1989,8 +1989,7 @@ fn capture(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     let n = uncaptured.len();
-    s.pending_moves.retain(|id, _| !uncaptured.contains_key(id));
-    s.pending_move_records.retain(|r| !uncaptured.contains_key(&r.occurrence));
+    s.clear_pending_moves_of(|id| uncaptured.contains_key(&id));
     for (&id, &m) in &uncaptured {
         if let Some(o) = s.doc_mut().occurrences.iter_mut().find(|o| o.id == id) {
             o.base_transform.get_or_insert(o.transform);

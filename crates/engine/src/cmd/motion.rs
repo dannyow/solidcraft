@@ -2214,7 +2214,6 @@ fn explode_show(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "explode.show";
     if p.get("view").is_none_or(|v| v.is_null() || v.as_str().is_some_and(|x| x.eq_ignore_ascii_case("none"))) {
         s.clear_pending_moves();
-        s.exploded.clear();
         s.revision += 1;
         return typed_reply(cmd, ExplodeShown { view: None, name: None, param_warnings: Vec::new() });
     }

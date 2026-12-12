@@ -1216,8 +1216,8 @@ fn a_sketch_on_a_view_brought_back_by_undo_is_refused() {
     assert!((min_x(&mut s, "B1") - 20.0).abs() < 1e-6, "B back with A: {}", min_x(&mut s, "B1"));
 }
 
-/// The spread pair after BB's steps on #31066: Spread shown, an edit, shown assembled, Undo.
-/// Undo gives the shown view back as it was, `Session::exploded` included.
+/// The spread pair with Spread shown, then an edit, the design shown assembled, and Undo: Undo
+/// gives the shown view back as it was, `Session::exploded` included.
 fn spread_pair_back_by_undo() -> Session {
     let mut s = spread_pair();
     run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [0, 40, 0], "body_name": "Extra"}));
@@ -1253,6 +1253,45 @@ fn assemble_cancel_gives_a_shown_view_back_as_the_view() {
     refused_as_exploded(&mut s, "sketch.create", json!({"plane": {"face": [50, 10, 10]}}), "B");
     run(&mut s, "explode.show", json!({"view": null}));
     assert!((min_x(&mut s, "B1") - 20.0).abs() < 1e-6, "B back with A: {}", min_x(&mut s, "B1"));
+}
+
+/// A redefine whose trial solve moves a part the shown view moves keeps the view's record of it:
+/// A's box made 5 mm longer pushes B along the rail, B stays shown 50 mm up, and a sketch on B's
+/// face is still refused (#31065).
+#[test]
+fn a_redefine_that_moves_a_shown_part_keeps_it_shown_only() {
+    let mut s = rail();
+    run(&mut s, "explode.create", json!({"name": "Apart", "moves": [{"occurrence": "B", "translate": [0, 0, 50]}]}));
+    run(&mut s, "explode.show", json!({"view": "Apart"}));
+    let first = s.doc.features.first().map(|f| f.id).unwrap_or(0);
+    run(
+        &mut s,
+        "timeline.redefine",
+        json!({"feature": first, "command": "solid.box", "params": {"length": 15, "width": 10, "height": 10, "corner": [0, 0, 0]}}),
+    );
+    let b = occ(&s, "B");
+    let shown = s.pending_moves.get(&b).copied().unwrap_or_default();
+    assert!((shown[3][0] - 5.0).abs() < 1e-6 && (shown[3][2] - 50.0).abs() < 1e-6, "premise: B pushed 5 mm and still shown up: {shown:?}");
+    let (doc, pending) = (s.doc.to_json(), s.pending_moves.clone());
+    let error = s.execute("sketch.create", &json!({"plane": {"face": [30, 5, 60]}})).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(error.contains("is shown in the exploded view `Apart`"), "{error}");
+    assert_eq!((s.doc.to_json(), &s.pending_moves), (doc, &pending));
+}
+
+/// Revert Position takes a shown view away with the moves: a move of the user's own made after it,
+/// exactly onto the view's placement of B, is the user's, so a sketch on B is made and the move
+/// captured (#31065).
+#[test]
+fn a_move_after_revert_position_onto_a_views_placement_is_ones_own() {
+    let mut s = spread_pair();
+    run(&mut s, "component.revert_position", json!({}));
+    assert!((min_x(&mut s, "B1") - 20.0).abs() < 1e-6, "premise: Revert Position shows B in place");
+    let b = occ(&s, "B");
+    run(&mut s, "occurrence.move", json!({"occurrence": b, "translate": [10, 0, 0], "capture": false}));
+    run(&mut s, "sketch.create", json!({"plane": {"face": [50, 10, 10]}}));
+    run(&mut s, "sketch.finish", json!({}));
+    assert!(!s.moved_uncaptured(), "the move is captured with the sketch");
+    assert!((min_x(&mut s, "B1") - 30.0).abs() < 1e-6, "B where the user moved it: {}", min_x(&mut s, "B1"));
 }
 
 /// After Undo has given the view back, a move of the user's own and then Capture Position, as

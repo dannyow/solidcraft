@@ -8309,8 +8309,8 @@ Shape { geometry Box { size 2 2 2 } }",
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// #30315: Undo puts a shown view's placements back without the view's own record of them
-    /// (`Session::exploded`); they are still display only, so the save keeps the cache.
+    /// #30315: Undo puts a shown view back with the view's own record of its placements
+    /// (`Session::exploded`); they are display only, so the save keeps the cache.
     #[test]
     fn a_view_shown_again_by_undo_saves_with_the_model_cache() {
         let mut s = Session::default();

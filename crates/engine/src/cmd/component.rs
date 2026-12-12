@@ -2193,9 +2193,12 @@ fn revert(s: &mut Session, p: &Value) -> Result<Value> {
         }
         for id in ids {
             s.clear_pending_move(id);
+            s.exploded.remove(&id);
         }
     } else {
         s.clear_pending_moves();
+        // A shown view goes with its placements: nothing of it is shown any more.
+        s.exploded.clear();
     }
     let n = before - s.pending_moves.len();
     // Every occurrence going back takes the joints back too; a revert of some occurrences

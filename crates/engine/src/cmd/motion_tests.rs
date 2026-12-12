@@ -1227,6 +1227,34 @@ fn spread_pair_back_by_undo() -> Session {
     s
 }
 
+/// A checkpoint taken with a view shown gives the view back as the view when restored: a sketch
+/// on B's face is refused, and B is at x 20 once assembled (#31065).
+#[test]
+fn a_checkpoint_restored_gives_a_shown_view_back_as_the_view() {
+    let mut s = spread_pair();
+    let checkpoint = run(&mut s, "edit.checkpoint", json!({}))["checkpoint"].clone();
+    run(&mut s, "explode.show", json!({"view": null}));
+    run(&mut s, "edit.restore_checkpoint", json!({"checkpoint": checkpoint}));
+    assert!((min_x(&mut s, "B1") - 30.0).abs() < 1e-6, "premise: the checkpoint shows Spread again");
+    refused_as_exploded(&mut s, "sketch.create", json!({"plane": {"face": [50, 10, 10]}}), "B");
+    run(&mut s, "explode.show", json!({"view": null}));
+    assert!((min_x(&mut s, "B1") - 20.0).abs() < 1e-6, "B back with A: {}", min_x(&mut s, "B1"));
+}
+
+/// Cancel of Assemble mode begun with a view shown gives the view back as the view: a sketch on
+/// B's face is refused, and B is at x 20 once assembled (#31065).
+#[test]
+fn assemble_cancel_gives_a_shown_view_back_as_the_view() {
+    let mut s = spread_pair();
+    run(&mut s, "assemble.begin", json!({}));
+    run(&mut s, "explode.show", json!({"view": null}));
+    run(&mut s, "assemble.cancel", json!({}));
+    assert!((min_x(&mut s, "B1") - 30.0).abs() < 1e-6, "premise: Cancel shows Spread again");
+    refused_as_exploded(&mut s, "sketch.create", json!({"plane": {"face": [50, 10, 10]}}), "B");
+    run(&mut s, "explode.show", json!({"view": null}));
+    assert!((min_x(&mut s, "B1") - 20.0).abs() < 1e-6, "B back with A: {}", min_x(&mut s, "B1"));
+}
+
 /// After Undo has given the view back, a move of the user's own and then Capture Position, as
 /// the refusal advises, captures that move only: the view's placements stay display only, so A
 /// is at x 0 and B at x 20, y 5 once assembled (#31065).

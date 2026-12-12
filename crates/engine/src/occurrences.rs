@@ -1574,6 +1574,14 @@ impl Session {
         self.pending_move_records.retain(|r| !gone(r.occurrence));
     }
 
+    /// Sets occurrence `id`'s pending move to `m`, a move of the user's own: it replaces an
+    /// exploded view's placement of it, so the view's record of `id` goes
+    /// ([`Session::clear_pending_moves_of`]).
+    pub(crate) fn set_pending_move(&mut self, id: u64, m: Mat) {
+        self.pending_moves.insert(id, m);
+        self.exploded.remove(&id);
+    }
+
     /// Drops every pending move, and a shown exploded view's record of them with it.
     pub(crate) fn clear_pending_moves(&mut self) {
         self.pending_moves.clear();

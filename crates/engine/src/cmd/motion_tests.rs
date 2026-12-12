@@ -1320,6 +1320,40 @@ fn a_move_after_a_captured_one_with_a_view_shown_is_ones_own() {
     }
 }
 
+/// With a view shown, moves of B not captured that end exactly where the view shows B are the
+/// user's: the last one replaces the view's placement, so a sketch on B's face is made and
+/// captures it (#31065).
+#[test]
+fn moves_not_captured_onto_a_views_placement_are_ones_own() {
+    let mut s = spread_pair();
+    let b = occ(&s, "B");
+    let views_placement = s.pending_moves.get(&b).copied();
+    run(&mut s, "occurrence.move", json!({"occurrence": b, "translate": [0, 5, 0], "capture": false}));
+    run(&mut s, "occurrence.move", json!({"occurrence": b, "translate": [10, -5, 0], "capture": false}));
+    assert_eq!(s.pending_moves.get(&b).copied(), views_placement, "premise: B ends exactly on the view's placement");
+    run(&mut s, "sketch.create", json!({"plane": {"face": [50, 10, 10]}}));
+    run(&mut s, "sketch.finish", json!({}));
+    assert!(!s.moved_uncaptured(), "the move is captured with the sketch");
+    run(&mut s, "explode.show", json!({"view": null}));
+    assert!((min_x(&mut s, "B1") - 30.0).abs() < 1e-6, "B where the user moved it: {}", min_x(&mut s, "B1"));
+}
+
+/// With A active and shown apart, a sketch on a face of B (which the view leaves alone) with
+/// `activate_part` is made in B: A is not where the sketch is made, so it is not refused, and
+/// nothing is captured (#31065).
+#[test]
+fn a_sketch_that_activates_an_unmoved_part_is_made_with_a_shown_part_active() {
+    let mut s = spread_pair();
+    run(&mut s, "explode.create", json!({"name": "Only A", "moves": [{"occurrence": "A", "translate": [-10, 0, 0]}]}));
+    run(&mut s, "explode.show", json!({"view": "Only A"}));
+    run(&mut s, "component.activate", json!({"component": "A"}));
+    run(&mut s, "sketch.create", json!({"plane": {"face": [40, 10, 10]}, "activate_part": true}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "explode.show", json!({"view": null}));
+    assert!(min_x(&mut s, "A1").abs() < 1e-6, "A not captured: {}", min_x(&mut s, "A1"));
+    assert!((min_x(&mut s, "B1") - 20.0).abs() < 1e-6, "B in place: {}", min_x(&mut s, "B1"));
+}
+
 /// After Undo has given the view back, a move of the user's own and then Capture Position, as
 /// the refusal advises, captures that move only: the view's placements stay display only, so A
 /// is at x 0 and B at x 20, y 5 once assembled (#31065).

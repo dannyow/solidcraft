@@ -2330,7 +2330,7 @@ impl RenderBeside {
     pub(crate) fn draw(self) -> Option<Value> {
         match self.render.draw(&self.copy) {
             Outcome::Done(reply) => Some(reply),
-            Outcome::Screenshot { .. } | Outcome::Deferred => None,
+            Outcome::Screenshot { .. } | Outcome::Deferred | Outcome::ExportSvg { .. } => None,
         }
     }
 }

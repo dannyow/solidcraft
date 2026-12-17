@@ -2236,7 +2236,9 @@ fn dimension_tool_dimensions_a_cones_angle_from_its_outlines() {
 }
 
 /// One outline line of a cone with the dimension placed beside it, not past its end, still gives
-/// the cone's included angle: the length a cylinder's line gives there (#23177) is not a cone's.
+/// the cone's angle: the length a cylinder's line gives there (#23177) is not a cone's. Placed
+/// above the upper outline, away from the axis, it is that outline's angle against the axis, half
+/// the included angle ([`dimension_tool_measures_a_cone_outline_against_the_side_the_pointer_is_on`]).
 /// The tapered cone's upper outline runs from x = 115 to 165 at y = 182.25 on paper.
 #[test]
 fn dimension_tool_gives_a_cones_angle_beside_its_outline() {
@@ -2246,8 +2248,10 @@ fn dimension_tool_gives_a_cones_angle_beside_its_outline() {
     click_paper(&mut h, 140.0, 182.25);
     click_paper(&mut h, 140.0, 195.0);
     let read = added_dimension(&mut h, &before);
-    assert!(read["record"]["kind"]["cone"].is_object(), "{read}");
-    assert_eq!(read["text"], "3.44°", "{read}");
+    let cone = &read["record"]["kind"]["cone"];
+    assert!(cone.is_object(), "{read}");
+    assert_eq!(cone["half"], "above", "{read}");
+    assert_eq!(read["text"], "1.72°", "{read}");
 }
 
 /// The first point along `from` + k·`step` (k = 0..`steps`) where the sheet draws a line `is`

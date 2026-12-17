@@ -291,7 +291,13 @@ pub(super) fn with_outline(app: &SolveApp, view: u64, picked: Picked) -> Picked 
     let Of::Outline(face) = picked.of else { return picked };
     let at = picked.stroke.first().map(|seg| seg.point_at(0.5));
     let read = at.and_then(|at| solidcraft_engine::cmd::drawing_picked_outline(&app.session, view, &picked.body, face, &picked.path, at));
-    Picked { outline: read.and_then(|r| r.outline), round: read.map(|r| r.round), ends: read.and_then(|r| r.ends), cone: read.and_then(|r| r.cone), ..picked }
+    Picked {
+        outline: read.and_then(|r| r.outline),
+        round: read.map(|r| r.round),
+        ends: read.and_then(|r| r.ends),
+        cone: read.and_then(|r| r.cone),
+        ..picked
+    }
 }
 
 /// Paints a picked edge's stroke, so the picks show.

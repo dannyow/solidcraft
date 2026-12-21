@@ -1929,6 +1929,26 @@ fn the_exploded_refusal_with_a_move_of_ones_own_asks_to_show_it_assembled() {
     assert_eq!(s.pending_moves.get(&b).copied(), moved, "B's own move is still pending");
 }
 
+/// Of two exploded views that move B the same way, the refusal names the one shown, the one
+/// `explode.list` and the browser card name (#26898), whichever of the two was made first (#31065).
+#[test]
+fn the_exploded_refusal_names_the_view_shown_among_twins() {
+    let mut s = spread_pair();
+    let moves = json!([{"occurrence": "B", "translate": [0, 0, 40]}]);
+    run(&mut s, "explode.create", json!({"name": "Twin1", "moves": moves}));
+    run(&mut s, "explode.create", json!({"name": "Twin2", "moves": moves}));
+    for name in ["Twin2", "Twin1"] {
+        let view = run(&mut s, "explode.show", json!({"view": name}))["view"].clone();
+        assert_eq!(run(&mut s, "explode.list", json!({}))["shown"], view, "premise: {name} is the one shown");
+        let (doc, pending) = (s.doc.to_json(), s.pending_moves.clone());
+        let error = s.execute("sketch.create", &json!({"plane": {"face": [40, 10, 50]}})).err().map(|e| e.to_string()).unwrap_or_default();
+        let want =
+            format!("`{}` is shown in the exploded view `{name}`: show it assembled (explode.show with no view) first", occurrence_name(&s, "B"));
+        assert!(error.contains(&want), "{name}: {error}");
+        assert_eq!((s.doc.to_json(), &s.pending_moves), (doc, &pending), "{name}: nothing written");
+    }
+}
+
 /// A part an exploded view lists with no move stands where the design has it: the middle one of
 /// three parts in a line, which an automatic view leaves in place. A sketch on it is made as
 /// without a view and changes no placement (#31065).

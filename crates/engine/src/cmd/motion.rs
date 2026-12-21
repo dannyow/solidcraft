@@ -2360,11 +2360,18 @@ fn view_matching_pending_moves(s: &Session) -> Option<&solidcraft_doc::motion::E
 }
 
 /// The exploded view that places occurrence `id` where it is shown, to name it: the one shown
-/// whole, else one whose placement of `id` is the pending one (another occurrence moved since).
+/// ([`shown_exploded_view`], which tells apart views that move the same way), else the first one
+/// shown whole, else one whose placement of `id` is the pending one (another occurrence moved
+/// since).
 pub(crate) fn exploded_view_placing(s: &Session, id: u64) -> Option<&solidcraft_doc::motion::ExplodedView> {
     let pending = s.pending_moves.get(&id)?;
-    view_matching_pending_moves(s)
-        .or_else(|| s.doc.assembly.exploded.iter().find(|v| exploded_at(&explode_moves(s, v), 1.0).get(&id) == Some(pending)))
+    let views = &s.doc.assembly.exploded;
+    let places = |v: &&ExplodedView| exploded_at(&explode_moves(s, v), 1.0).get(&id) == Some(pending);
+    shown_exploded_view(s)
+        .and_then(|shown| views.iter().find(|v| v.id == shown))
+        .filter(places)
+        .or_else(|| view_matching_pending_moves(s))
+        .or_else(|| views.iter().find(places))
 }
 
 /// What exploded view `v` moves: (occurrence, its placement, the translation the view adds). Moves

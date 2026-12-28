@@ -231,6 +231,8 @@ impl Writer<'_> {
         self.shapes += 1;
         match shape {
             Shape::Noop => {}
+            // A clear to transparent has nothing to draw: the shapes after it paint over the rect.
+            Shape::Clear(_) => {}
             Shape::Vec(v) => {
                 for s in v {
                     self.shape(s);

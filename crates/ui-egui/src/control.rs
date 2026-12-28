@@ -6073,7 +6073,7 @@ pub(crate) mod tests {
             let (req, _rx) = ControlRequest::new("ui.render", p);
             match handle(app, &crate::fonts::test_context(), &req) {
                 Outcome::Done(v) => assert_eq!(v["ok"], true, "{v}"),
-                Outcome::Screenshot { .. } | Outcome::Deferred => panic!("ui.render took a screenshot"),
+                Outcome::Screenshot { .. } | Outcome::Deferred | Outcome::ExportSvg { .. } => panic!("ui.render took a screenshot"),
             }
             std::fs::read(&path).unwrap()
         };
@@ -7447,7 +7447,7 @@ pub(crate) mod tests {
             let (req, _rx) = ControlRequest::new("ui.render", json!({"path": path.to_string_lossy(), "width": 32, "height": 32}));
             vfs::scoped(scope(), || match handle(&mut app, &crate::fonts::test_context(), &req) {
                 Outcome::Done(v) => v,
-                Outcome::Screenshot { .. } | Outcome::Deferred => panic!("ui.render took a screenshot"),
+                Outcome::Screenshot { .. } | Outcome::Deferred | Outcome::ExportSvg { .. } => panic!("ui.render took a screenshot"),
             })
         };
         let inside = root.join("render.png");
